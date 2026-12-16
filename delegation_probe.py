@@ -297,7 +297,7 @@ async def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--reps", type=int, default=1)
     p.add_argument("--only", default=",".join(SCENARIOS))
-    p.add_argument("--model", default=os.environ.get("OPENAI_LIVE_MODEL", "gpt-live-1"))
+    p.add_argument("--model", default=os.environ.get("OPENAI_LIVE_MODEL", "gpt-live-1.1"))
     p.add_argument("--ack-ms", type=int, default=400)
     p.add_argument("--reply-ms", type=int, default=2500)
     p.add_argument("--caller-voice", default="Samantha")

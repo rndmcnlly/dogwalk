@@ -1617,7 +1617,7 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
   const accepted = await decideLiveCall(env, liveSessionId, "accept", {
     session: {
       type: "live",
-      model: env.OPENAI_LIVE_MODEL ?? "gpt-live-1",
+      model: env.OPENAI_LIVE_MODEL ?? "gpt-live-1.1",
       instructions: FRONTEND_INSTRUCTIONS,
       audio: { output: { voice: VOICE } },
       delegation: { type: "client", acknowledgement_delay_ms: 400 },

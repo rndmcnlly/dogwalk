@@ -843,8 +843,11 @@ GPT-Live sideband WebSocket. Ending the call detaches that sideband but does not
 cancel active Prompt Turns or close ACP Sessions.
 
 The Voice Agent is two components (see `../DOMAIN.md`). The Voice Frontend is
-`gpt-live-1` under client delegation: it converses, has no tools, and raises a
-delegation (a Handoff) when the caller asks about work. The Session Orchestrator
+`gpt-live-1.1` under client delegation: it converses, has no tools, and raises a
+delegation (a Handoff) when the caller asks about work. Keep the model and
+[plain-language delegation policy](https://developers.openai.com/api/docs/guides/live-prompting)
+together when deploying or reverting: the previous model used a special token.
+The Session Orchestrator
 runs inside the Durable Object as a Responses API tool loop on
 `ORCHESTRATOR_MODEL` (default `gpt-6.1-sol`, `low` reasoning effort). It reads the
 call transcript up to each delegation's offset (each transcript delta once, with
