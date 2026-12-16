@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dogwalk · Browser voice experiment</title>
+<style>
+  :root { font: 16px/1.5 system-ui, sans-serif; color-scheme: light dark; }
+  body { max-width: 58rem; margin: 2rem auto; padding: 0 1rem; }
+  h1, h2, p { margin-block: .5em; }
+  button { font: inherit; padding: .35em .7em; margin: .15em; }
+  #signals { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: .25rem 1rem; }
+  #signals label { display: flex; justify-content: space-between; gap: .5rem; }
+  meter { width: 6rem; }
+  #settings { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; align-items: center; margin-block: .6rem; }
+  #settings label { display: inline-flex; gap: .35rem; align-items: center; }
+  #settings select { font: inherit; }
+  #capture, #gate, #speaking { font-variant-numeric: tabular-nums; }
+  #capture { white-space: pre-line; }
+  .note { color: color-mix(in srgb, CanvasText 70%, Canvas); }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; height: 18rem; overflow: auto; padding: .75rem; background: color-mix(in srgb, CanvasText 8%, Canvas); }
+  #dialog { min-height: 3rem; height: auto; max-height: 14rem; }
+</style>
+<main>
+  <h1>Dogwalk browser voice experiment</h1>
+  <p>Speak naturally. Correct yourself or talk over the reply. This tab opens a fresh conversation on your Mac.</p>
+  <button id="start">Start microphone</button>
+  <button id="stop" disabled>End conversation</button>
+  <button id="interrupt" disabled>Stop reply</button>
+  <button id="export" disabled>Download trace</button>
+  <div id="settings">
+    <label>Speaking policy
+      <select id="policy">
+        <option value="full-duplex">Full duplex, no gate</option>
+        <option value="self-speech">Self-speech gate</option>
+        <option value="half-duplex">Half duplex, mic off while speaking</option>
+      </select>
+    </label>
+    <label>Reply voice
+      <select id="tts">
+        <option value="pcm">Samantha, macOS say to Web Audio</option>
+        <option value="browser">Browser speechSynthesis</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="echoCancellation" checked> echoCancellation</label>
+    <label><input type="checkbox" id="noiseSuppression" checked> noiseSuppression</label>
+    <label><input type="checkbox" id="autoGainControl" checked> autoGainControl</label>
+  </div>
+  <p id="status" role="status">Microphone off</p>
+  <p id="model">Reasoning model: not connected</p>
+  <p id="capture">Capture: not started</p>
+  <p id="speaking">Assistant speaking: no</p>
+  <p id="gate">Gate: full duplex, no gating</p>
+  <p id="ttsnote" class="note"></p>
+  <h2>Live turn signals</h2>
+  <div id="signals"></div>
+  <p id="words"></p>
+  <h2>Conversation</h2>
+  <pre id="dialog"></pre>
+  <h2>Timing trace</h2>
+  <pre id="trace"></pre>
+</main>
+<script type="module">
+  const byId = (id) => document.getElementById(id);
+  const probabilities = {};
+  for (const name of ["speaking", "complete", "incomplete", "backchannel", "ant80", "ant160", "ant240"]) {
+    const label = document.createElement("label");
+    label.append(name, document.createElement("meter"));
+    probabilities[name] = label.lastChild;
+    byId("signals").append(label);
+  }
+
+  let current;
+  let records = [];
+  const names = {
+    connected: "Connected", head_ready: "First real turn-head frame", head_missing: "Turn head missing",
+    endpoint: "Endpoint", peek: "Decoder peek", peek_failed: "Peek failed; using live decoder",
+    transcript: "Transcript committed", delegated: "Delegated", first_token: "First text token",
+    tts_start: "TTS started", tts_cancel: "TTS cancellation sent", speech_clause: "Speech clause queued",
+    tts_callback_start: "Browser TTS start callback", tts_local_cancel: "Browser stopped speech",
+    audio_ready: "Audio received", playback_start: "Playback reported",
+    playback_end: "Clip played", audio_signal: "First non-silent playback sample",
+    interrupted: "Interrupted", listen: "Model chose to listen",
+    generation_done: "Generation complete", error: "Error", disconnected: "Disconnected",
+    policy: "Speaking policy changed", self_transcript_ignored: "Ignored assistant echo",
+  };
+
+  function record(event) {
+    records.push(event);
+    if (records.length > 8000) records.shift();
+    if (event.kind === "head") return;
+    const timing = `${event.ms ?? Math.round(event.browser_ms)} ms ${event.ms === undefined ? "browser" : "server"}`;
+    const details = [event.audio_ms != null ? `audio clock ${event.audio_ms} ms` : "",
+      event.utterance_ms != null ? `since last speech frame ${event.utterance_ms} ms` : "",
+      event.gap_ms != null ? `gap ${event.gap_ms} ms` : "",
+      event.reason, event.policy,
+      event.was_speaking != null ? `speaking ${event.was_speaking}` : "",
+      event.self_score != null ? `self ${event.self_score}` : "",
+      event.self_overlap != null ? `overlap ${event.self_overlap}` : "",
+      event.self_frames ? `${event.self_frames} self frames` : "",
+      event.trigger_rms != null ? `rms ${event.trigger_rms}` : "",
+      event.model, event.text, event.bytes ? `${event.bytes} B` : "",
+      event.compute_ms != null ? `${event.compute_ms} ms compute` : ""].filter(Boolean);
+    const line = `${timing.padStart(15)}  ${names[event.kind] || event.kind}${details.length ? `: ${details.join(" · ")}` : ""}\n`;
+    const trace = byId("trace");
+    trace.textContent = (trace.textContent + line).slice(-16000);
+    trace.scrollTop = trace.scrollHeight;
+  }
+
+  function gateText(call) {
+    const labels = {
+      "full-duplex": "full duplex, no gating",
+      "self-speech": "self-speech gate: discard correlated reply audio, keep real barge-in",
+      "half-duplex": "half duplex: recognizer hears silence while the reply plays",
+    };
+    const extra = call.selfFrames || call.selfTranscripts
+      ? ` · ignored ${call.selfFrames} head frames, ${call.selfTranscripts} echo transcripts`
+      : "";
+    return `Gate: ${labels[call.policy] || call.policy}${extra}`;
+  }
+
+  function stopAudio(call, generation) {
+    call.epoch++;
+    call.queue.length = 0;
+    const hadPlayback = call.utterance || call.source;
+    if (call.utterance) {
+      call.utterance = null;
+      speechSynthesis.cancel();
+    }
+    if (call.source) {
+      call.source.onended = null;
+      call.source.stop();
+      call.source = null;
+    }
+    if (hadPlayback) record({kind: "tts_local_cancel", generation,
+      browser_ms: performance.now() - call.start});
+    byId("speaking").textContent = "Assistant speaking: no";
+  }
+
+  function close(call, message = "Microphone off") {
+    if (call !== current) return;
+    current = null;
+    stopAudio(call);
+    call.socket?.close();
+    call.stream?.getTracks().forEach((track) => track.stop());
+    call.audio.close();
+    byId("start").disabled = false;
+    byId("stop").disabled = byId("interrupt").disabled = true;
+    byId("policy").disabled = false;
+    byId("tts").disabled = false;
+    byId("status").textContent = message;
+  }
+
+  function tellServer(call, kind, clip) {
+    if (call.socket?.readyState === WebSocket.OPEN) call.socket.send(JSON.stringify({kind, clip}));
+  }
+
+  function measureOutput(call, source, clip, generation) {
+    const waveform = new Float32Array(call.analyser.fftSize);
+    const inspect = () => {
+      if (call !== current || call.source !== source) return;
+      call.analyser.getFloatTimeDomainData(waveform);
+      if (waveform.some((sample) => Math.abs(sample) > 0.002)) {
+        record({kind: "audio_signal", browser_ms: performance.now() - call.start, clip, generation});
+      } else {
+        requestAnimationFrame(inspect);
+      }
+    };
+    requestAnimationFrame(inspect);
+  }
+
+  async function play(call) {
+    if (call.decoding || call.source || call.utterance || !call.queue.length || current !== call) return;
+    const {epoch} = call;
+    const {wav, clip, generation, text} = call.queue.shift();
+    if (call.voice) {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.voice = call.voice;
+      const traceTts = (kind) => record({kind, clip, generation, voice: call.voice.name,
+        browser_ms: performance.now() - call.start});
+      call.utterance = utterance;
+      utterance.onstart = () => {
+        if (call.utterance !== utterance) return;
+        byId("speaking").textContent = "Assistant speaking: yes (browser speechSynthesis)";
+        traceTts("tts_callback_start");
+        tellServer(call, "playback_start", clip);
+      };
+      utterance.onend = () => {
+        if (call.utterance !== utterance) return;
+        call.utterance = null;
+        byId("speaking").textContent = "Assistant speaking: no";
+        tellServer(call, "playback_end", clip);
+        play(call);
+      };
+      utterance.onerror = ({error}) => {
+        if (call.utterance === utterance) close(call, `Browser TTS failed: ${error}. Reload with ?tts=pcm to use macOS say.`);
+      };
+      traceTts("tts_start");
+      speechSynthesis.speak(utterance);
+      return;
+    }
+    call.decoding = true;
+    try {
+      const audio = await call.audio.decodeAudioData(wav);
+      if (current !== call || call.epoch !== epoch) return;
+      const source = call.audio.createBufferSource();
+      source.buffer = audio;
+      source.connect(call.analyser);
+      call.source = source;
+      source.onended = () => {
+        if (call.source !== source) return;
+        call.source = null;
+        byId("speaking").textContent = "Assistant speaking: no";
+        tellServer(call, "playback_end", clip);
+        play(call);
+      };
+      source.start();
+      byId("speaking").textContent = "Assistant speaking: yes (Samantha Web Audio)";
+      tellServer(call, "playback_start", clip);
+      measureOutput(call, source, clip, generation);
+    } catch (error) {
+      if (current === call) close(call, `Playback failed: ${error.message}`);
+    } finally {
+      call.decoding = false;
+      play(call);
+    }
+  }
+
+  function receive(call, data) {
+    if (current !== call) return;
+    if (data instanceof ArrayBuffer) {
+      const header = new DataView(data);
+      const generation = header.getUint32(0);
+      if (generation <= call.cancelled) return;
+      call.queue.push({generation, clip: header.getUint32(4), wav: data.slice(8)});
+      play(call);
+      return;
+    }
+    const event = JSON.parse(data);
+    event.browser_ms = performance.now() - call.start;
+    record(event);
+    switch (event.kind) {
+      case "connected":
+        call.policy = event.policy;
+        call.backendStatus = `${event.asr} → ${event.text_backend} ${event.model} → ${event.voice} · ${event.endpoint_mode} · ${event.policy}`;
+        byId("status").textContent = `Waiting for turn head · ${call.backendStatus}`;
+        byId("model").textContent = `Reasoning model: ${event.text_backend} ${event.model} (no local LLM)`;
+        byId("gate").textContent = gateText(call);
+        break;
+      case "policy":
+        call.policy = event.policy;
+        byId("gate").textContent = gateText(call);
+        break;
+      case "head_ready":
+        byId("status").textContent = call.backendStatus;
+        break;
+      case "head_missing":
+        byId("status").textContent = event.text;
+        break;
+      case "head":
+        if (byId("status").textContent.startsWith("Missing or invalid")) {
+          byId("status").textContent = call.backendStatus;
+        }
+        for (const [name, meter] of Object.entries(probabilities)) {
+          meter.value = event.p[name];
+          meter.title = event.p[name].toFixed(2);
+        }
+        if (event.gate) {
+          call.selfFrames++;
+          byId("gate").textContent = gateText(call);
+        }
+        if (event.text) {
+          byId("words").textContent = (byId("words").textContent + event.text).slice(-240);
+        }
+        break;
+      case "self_transcript_ignored":
+        call.selfTranscripts++;
+        byId("gate").textContent = gateText(call);
+        byId("status").textContent = `Ignored assistant echo (${event.overlap} overlap)`;
+        break;
+      case "interrupted":
+      case "error":
+        call.cancelled = Math.max(call.cancelled, event.generation || 0);
+        stopAudio(call, event.generation);
+        if (event.kind === "error") byId("status").textContent = event.text;
+        break;
+      case "transcript":
+        byId("words").textContent = "";
+        byId("dialog").append(`You: ${event.text}\n`);
+        break;
+      case "audio_ready":
+        byId("dialog").append(`Reply: ${event.text}\n`);
+        break;
+      case "speech_clause":
+        if (event.generation <= call.cancelled) break;
+        byId("dialog").append(`Reply: ${event.text}\n`);
+        call.queue.push(event);
+        play(call);
+        break;
+    }
+  }
+
+  async function localVoice() {
+    if (!window.speechSynthesis) return undefined;
+    if (!speechSynthesis.getVoices().length) {
+      await new Promise((resolve) => {
+        speechSynthesis.addEventListener("voiceschanged", resolve, {once: true});
+        setTimeout(resolve, 500);
+      });
+    }
+    const voices = speechSynthesis.getVoices().filter((voice) => voice.localService && /^en\b/i.test(voice.lang));
+    return voices.find((voice) => voice.name === "Samantha") ??
+      voices.find((voice) => voice.default) ?? voices[0];
+  }
+
+  function selectedPolicy() {
+    return byId("policy").value;
+  }
+
+  function ttsNote() {
+    const pcm = byId("tts").value === "pcm";
+    byId("ttsnote").textContent = pcm
+      ? "Samantha via Web Audio is part of Chrome's render stream, so echo cancellation can remove her own voice from the microphone. Measured on this Mac: about 41 dB of reduction."
+      : "Browser speechSynthesis plays outside Chrome's Web Audio render graph. Measured on this Mac: echo cancellation did not reduce it at all, so this path can hear and answer itself.";
+  }
+
+  function captureReadout(settings, requested, label) {
+    const value = (item) => item === undefined ? "not reported" : String(item);
+    return `Capture requested: echoCancellation=${requested.echoCancellation}, noiseSuppression=${requested.noiseSuppression}, autoGainControl=${requested.autoGainControl}, mono`
+      + `\nCapture granted by Chrome: echoCancellation=${value(settings.echoCancellation)}, noiseSuppression=${value(settings.noiseSuppression)}, autoGainControl=${value(settings.autoGainControl)}, channelCount=${value(settings.channelCount)}, sampleRate=${value(settings.sampleRate)}`
+      + `\nDevice: ${label || "unknown"}`;
+  }
+
+  const params = new URLSearchParams(location.search);
+  byId("tts").value = params.get("tts") === "browser" ? "browser" : "pcm";
+  const requestedPolicy = params.get("policy");
+  if (["full-duplex", "self-speech", "half-duplex"].includes(requestedPolicy)) {
+    byId("policy").value = requestedPolicy;
+  }
+  for (const id of ["echoCancellation", "noiseSuppression", "autoGainControl"]) {
+    if (params.get(id) === "0" || params.get(id) === "false") byId(id).checked = false;
+  }
+  ttsNote();
+  byId("gate").textContent = gateText({policy: selectedPolicy(), selfFrames: 0, selfTranscripts: 0});
+
+  byId("tts").onchange = ttsNote;
+  byId("policy").onchange = () => {
+    const policy = selectedPolicy();
+    byId("gate").textContent = gateText({policy, selfFrames: current?.selfFrames || 0,
+      selfTranscripts: current?.selfTranscripts || 0});
+    if (current?.socket?.readyState === WebSocket.OPEN) {
+      current.policy = policy;
+      current.socket.send(JSON.stringify({kind: "policy", policy}));
+    }
+  };
+
+  byId("start").onclick = async () => {
+    const ttsMode = byId("tts").value;
+    const policy = selectedPolicy();
+    const requested = {
+      channelCount: 1,
+      echoCancellation: byId("echoCancellation").checked,
+      noiseSuppression: byId("noiseSuppression").checked,
+      autoGainControl: byId("autoGainControl").checked,
+    };
+    const audio = new AudioContext({sampleRate: 16000});
+    const call = {audio, queue: [], epoch: 0, cancelled: 0, start: performance.now(),
+      policy, selfFrames: 0, selfTranscripts: 0};
+    current = call;
+    window.__call = call;
+    records = [];
+    for (const id of ["trace", "words", "dialog"]) byId(id).textContent = "";
+    byId("start").disabled = true;
+    byId("stop").disabled = false;
+    byId("export").disabled = false;
+    byId("tts").disabled = true;
+    for (const id of ["echoCancellation", "noiseSuppression", "autoGainControl"]) byId(id).disabled = true;
+    byId("status").textContent = "Opening microphone…";
+    byId("gate").textContent = gateText(call);
+    try {
+      await audio.resume();
+      call.stream = await navigator.mediaDevices.getUserMedia({audio: requested});
+      if (current !== call) {
+        call.stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const track = call.stream.getAudioTracks()[0];
+      const settings = track.getSettings();
+      byId("capture").textContent = captureReadout(settings, requested, track.label);
+      await audio.audioWorklet.addModule("/pcm.js");
+      call.voice = ttsMode === "browser" ? await localVoice() : null;
+      if (ttsMode === "browser" && !call.voice) {
+        throw new Error("Browser speechSynthesis has no local voice. Choose Samantha via Web Audio.");
+      }
+      if (current !== call) return;
+      const mic = audio.createMediaStreamSource(call.stream);
+      const collector = new AudioWorkletNode(audio, "pcm-collector");
+      const muted = audio.createGain();
+      muted.gain.value = 0;
+      mic.connect(collector).connect(muted).connect(audio.destination);
+      call.analyser = audio.createAnalyser();
+      call.analyser.fftSize = 512;
+      call.analyser.connect(audio.destination);
+      const query = new URLSearchParams({tts: ttsMode === "browser" ? "browser" : "pcm", policy});
+      const endpoint = params.get("endpoint");
+      if (endpoint) query.set("endpoint", endpoint);
+      const socket = new WebSocket(`ws://${location.host}/voice?${query}`);
+      call.socket = socket;
+      socket.binaryType = "arraybuffer";
+      socket.onopen = () => { byId("interrupt").disabled = false; };
+      socket.onmessage = (message) => receive(call, message.data);
+      socket.onclose = () => {
+        if (current !== call) return;
+        record({kind: "disconnected", browser_ms: performance.now() - call.start});
+        close(call, records.findLast((item) => item.kind === "error")?.text || "Disconnected");
+      };
+      collector.port.onmessage = ({data}) => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(data);
+      };
+    } catch (error) {
+      close(call, error.message);
+    }
+  };
+  byId("stop").onclick = () => close(current);
+  byId("interrupt").onclick = () => {
+    stopAudio(current);
+    tellServer(current, "stop_reply");
+  };
+  byId("export").onclick = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(records, null, 2)], {type: "application/json"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "dogwalk-browser-voice-trace.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+</script>
+</html>
