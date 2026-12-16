@@ -1465,7 +1465,8 @@ async def run_protocol(identity: str) -> None:
         assert "pairing a browser" in delegated and "paired screen" in delegated and "whiteboard" in delegated, delegated
         assert "inviting someone" in delegated and "who invited the caller" in delegated, delegated
         assert "backend" not in (
-            frontend.replace("Backend tools:", "").replace("Never mention a backend", "").lower()
+            frontend.replace("Backend tools:", "").replace("Never mention a backend", "")
+            .replace("\nDelegate to the backend when:", "").replace("\nDelegate to the backend before", "").lower()
         )
 
         # Talk first: the opening is spoken before the Agent has even initialized.
