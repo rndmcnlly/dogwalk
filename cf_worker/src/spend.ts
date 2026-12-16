@@ -18,7 +18,7 @@ const TOKEN_PRICES: Record<string, { input: number; cached: number; output: numb
   "gpt-6.1-terra": { input: 1.0, cached: 0.05, output: 5.0 },
   "gpt-6-luna": { input: 0.1, cached: 0.01, output: 0.5 },
 };
-// gpt-live-1 bills per second of session, without rounding to a minute.
+// GPT-Live bills SIP calls per second of session, without rounding to a minute.
 const LIVE_USD_PER_SECOND = 0.05 / 60;
 
 // The Opening mentions the budget once the month's estimate passes this share of it.

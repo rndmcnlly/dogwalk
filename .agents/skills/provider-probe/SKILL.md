@@ -31,6 +31,10 @@ To probe something other than delegation (a brief being spoken, an instruction a
 
 The probe tells you what the provider sent; the question is usually what Dogwalk did with it. Port the few production functions involved (for transcripts: `appendTranscript`, `takeTranscript`, `forwardContinuation`) to Python line for line, feed them the logged events in `recv_ms` order, and print what each Handoff and Continuation would contain. Replay the current code first to confirm the bug, then the proposed change against the same logs before touching TypeScript. Timers replay as `recv_ms` deadlines.
 
+## Upgrade smoke check (2026-12-15, gpt-live-1.1)
+
+One run per scenario with the plain-language delegation prompt. All five work scenarios delegated once, chitchat never did, and all transcript deltas through the offset arrived by the Handoff. Plain delegated 484 ms after speech ended. The 700 ms correction still needed a Continuation; the long request with 450 ms pauses stayed together. All six `idle_beats` thinking updates prompted speech within 3 s, as in both original-prompt controls (1 and 1.1). This probes an experimental lane: production Following uses gated commentary. Keep the gate. These are single observations, not latency targets.
+
 ## Baseline (2026-11-12, gpt-live-1, 15 sessions)
 
 Compare new runs to these; a shift means the provider changed.

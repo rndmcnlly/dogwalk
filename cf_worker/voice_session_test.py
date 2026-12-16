@@ -1438,9 +1438,10 @@ async def run_protocol(identity: str) -> None:
         )
         assert accept_path == "/live/sessions/live-test/accept"
         session = accept_payload["session"]
-        assert session["type"] == "live" and session["model"] == "gpt-live-1"
+        assert session["type"] == "live" and session["model"] == "gpt-live-1.1"
         assert "audio" in session and "format" not in session["audio"]
-        assert "Generate <|SpawnThinking|> when" in session["instructions"]
+        assert "Delegate to the backend when" in session["instructions"]
+        assert "<|SpawnThinking|>" not in session["instructions"]
         assert session["delegation"] == {"type": "client", "acknowledgement_delay_ms": 400}
         assert "tools" not in session
         frontend = session["instructions"]
@@ -1464,7 +1465,8 @@ async def run_protocol(identity: str) -> None:
         assert "pairing a browser" in delegated and "paired screen" in delegated and "whiteboard" in delegated, delegated
         assert "inviting someone" in delegated and "who invited the caller" in delegated, delegated
         assert "backend" not in (
-            frontend.replace("Backend tools:", "").replace("Never mention a backend", "").lower()
+            frontend.replace("Backend tools:", "").replace("Never mention a backend", "")
+            .replace("\nDelegate to the backend when:", "").replace("\nDelegate to the backend before", "").lower()
         )
 
         # Talk first: the opening is spoken before the Agent has even initialized.
