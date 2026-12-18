@@ -1438,7 +1438,8 @@ async def run_protocol(identity: str) -> None:
         )
         assert accept_path == "/live/sessions/live-test/accept"
         session = accept_payload["session"]
-        assert session["type"] == "live" and session["model"] == "gpt-live-1.1"
+        assert session["type"] == "live" and session["model"] == "gpt-live-1.2"
+        assert "speech_eagerness" not in session  # use the provider default
         assert "audio" in session and "format" not in session["audio"]
         assert "Delegate to the backend when" in session["instructions"]
         assert "<|SpawnThinking|>" not in session["instructions"]
