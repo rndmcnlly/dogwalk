@@ -35,6 +35,10 @@ The probe tells you what the provider sent; the question is usually what Dogwalk
 
 One run per scenario with the plain-language delegation prompt. All five work scenarios delegated once, chitchat never did, and all transcript deltas through the offset arrived by the Handoff. Plain delegated 484 ms after speech ended. The 700 ms correction still needed a Continuation; the long request with 450 ms pauses stayed together. All six `idle_beats` thinking updates prompted speech within 3 s, as in both original-prompt controls (1 and 1.1). This probes an experimental lane: production Following uses gated commentary. Keep the gate. These are single observations, not latency targets.
 
+## Upgrade smoke check (2026-12-18, gpt-live-1.2)
+
+One run per scenario with the same prompt. All seven sessions reported `medium` when `speech_eagerness` was omitted. Chitchat stayed local, and the long request with 450 ms pauses stayed together. The 700 ms correction produced two delegations; replay routed the complete correction through the second Handoff without a separate Continuation. In wire order, transcript deltas through the offset preceded every Handoff. Plain delegated 1,225 ms after speech ended in this run (484 ms in the 1.1 smoke). All six experimental `idle_beats` thinking updates coincided with speech within 3 s, and the follow-up question about Scout was answered from the latest beat without delegation. Keep production's Following gate. These are WebSocket observations, not SIP latency measurements.
+
 ## Baseline (2026-11-12, gpt-live-1, 15 sessions)
 
 Compare new runs to these; a shift means the provider changed.
