@@ -136,7 +136,8 @@ the exact assignment, running provider state and OpenCode `/api/session/active`.
 After a disconnect or object restart, reconnect and reconcile from the Agent before
 renewing. Never automatically submit another prompt, answer a Permission Request,
 or start a paused machine. One runnable Managed Session suffices. If all remaining
-turns await permission, stop monitoring and allow idle pause; a call resumes the
+turns await permission, keep listening for another client's answer, but hold
+preview polling for a full idle interval and allow pause; a call resumes the
 same VM and rereads pending requests. Unmanaged background scripts have no guarantee.
 After ten minutes without verification, stop retrying until another call. Provider
 failures, alarm delays, exhausted credit and quota limits can still interrupt work.
@@ -264,6 +265,8 @@ Create a dedicated restricted guest key in the existing OpenAI project. After au
 2. `uv run --script cutover.py` reads only the Dogwalk D1 assignments and Daytona resources labelled `dogwalk.dev/managed-by=dogwalk`. It reports counts. Inside the private cutover process save the result of `inventory(client, assignments())` as the reviewed manifest in protected storage. Each provider ID and `identity-v1:` label must match D1 and a fresh direct lookup. Unexpected labelled resources, incomplete provisioning, pending deletes or inventory drift block deletion. A `missing` or `reaped` row without a provider ID has no deletion target.
 3. Only during the authorized freeze, call `retire(client, approved)` with the reviewed manifest. It repeats the inventory and verifies each target directly before deletion. Include the former operator. Never delete by name prefix, region or project membership. If interrupted, keep the freeze, verify the manifest against D1 and reconcile each ID privately. Do not broaden the deletion scope. Wait for `receipts(client, approved)` to confirm every deletion and an empty managed inventory. Recheck after provider indexing settles.
 4. Apply `migrations/2026-12-18-vouches.sql` as a single transaction with private bound inputs in `cutover_root(phone TEXT NOT NULL)` and `cutover_retired(user_id INTEGER PRIMARY KEY, identity_hash TEXT NOT NULL, provider_id TEXT UNIQUE NOT NULL)` from the receipts. All legacy identities are quarantined, including the operator. History and spend stay intact. Verify one fresh root, zero assignments, zero Vouches, unchanged spend, clean foreign keys and no late managed resources before reopening. The first call creates a fresh Workspace. Keep ingress closed if recovery is necessary: a database restore cannot recover deleted files or Agent Sessions.
+
+5. With ingress and scheduled writers still frozen, deploy the replacement Worker. Verify the serving version and bindings, authenticate to Diagnostics and confirm the migrated root-only graph and empty assignment list through the new Worker. Retire old event connections and confirm no old version is serving before restoring scheduled writers and reopening ingress. On failure keep traffic closed and repair forward.
 
 `deploy.py` requires the versioned image named by `build_sandbox_image.py` to be ready. Its authenticated `active-assignments` lookup limits maintenance to assigned, reachable Sandboxes. A patch dry run skips sleeping Sandboxes. Keep admission and Vouch changes paused during maintenance: provider operations and the database lookup cannot be atomic.
 

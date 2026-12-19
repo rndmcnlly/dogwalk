@@ -7,14 +7,21 @@ const DIGIT_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seve
 
 // Only the very next handoff may confirm. A correction, mixed answer or
 // missing readback requires another exchange, even if the model says yes.
-export function confirmsVouch(lines: string[], phone: string): boolean {
+export function vouchQuestion(name: string, phone: string): string {
+  return name === "retract_vouch"
+    ? `Retract your vouch for ${speakablePhone(phone)}? Anyone who loses access will permanently lose their workspace. Should I proceed?`
+    : `Give ${speakablePhone(phone)} a workspace and the power to vouch for others?`;
+}
+
+export function confirmsVouch(lines: string[], phone: string, name: string): boolean {
   const reply = lines.at(-1) ?? "";
   if (!/^Caller: (yes|yeah|yep|correct|that's right|yes please|yes,? (that's )?correct)[.! ]*$/i.test(reply) ||
       lines.slice(0, -1).some(line => !line.startsWith("Voice: "))) return false;
-  const digits = lines.slice(0, -1).join(" ").toLowerCase()
+  const normalize = (text: string) => text.toLowerCase()
     .replace(/\b(zero|oh|one|two|three|four|five|six|seven|eight|nine)\b/g,
-      word => word === "oh" ? "0" : String(DIGIT_WORDS.indexOf(word))).replace(/\D/g, "");
-  return digits === phone.slice(1);
+      word => word === "oh" ? "0" : String(DIGIT_WORDS.indexOf(word)))
+    .replace(/\bplus\b/g, "+").replace(/[^a-z0-9+]/g, "");
+  return normalize(lines.slice(0,-1).map(line => line.slice(7)).join(" ")) === normalize(vouchQuestion(name, phone));
 }
 
 // A phone number as the Voice Agent reads it back: digit by digit, in the groups a listener
@@ -158,7 +165,9 @@ async function reconcileWithdrawnCreates(env: Env) {
 export async function deleteRevokedSandboxes(env: Env) {
   const reconciled = await reconcileWithdrawnCreates(env);
   const rows = await env.DB.prepare(`SELECT provider_id FROM sandbox_deletions d JOIN users u ON u.id=d.user_id
-    WHERE d.deleted_at IS NULL AND u.reaped_at IS NOT NULL ORDER BY d.attempts LIMIT 20`).all<{provider_id:string}>();
+    WHERE d.deleted_at IS NULL AND (u.reaped_at IS NOT NULL OR d.superseded=1)
+      AND NOT EXISTS (SELECT 1 FROM sandbox_assignments WHERE provider_id=d.provider_id)
+    ORDER BY d.attempts LIMIT 20`).all<{provider_id:string}>();
   const outcomes = await Promise.allSettled(rows.results.map(async ({provider_id}) => {
     try {
       await deleteSandbox(env, provider_id);

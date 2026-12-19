@@ -1839,7 +1839,10 @@ async def run_protocol(identity: str) -> None:
                                            ("Retract my vouch", "v3-read"), ("Yes", "v4-remove")], 1):
             at = 30000 + i * 1000
             if text == "Yes":
-                await mocks.send_live(transcript("output", f"Confirm {BOUND_PHONE}?", at - 350, at - 50))
+                question = OrchestratorMock.tool_output(f"v{i-1}-read")["readback"]
+                digits = "zero one two three four five six seven eight nine".split()
+                assert "".join(str(digits.index(word)) for word in re.findall(r"\w+", question) if word in digits) == BOUND_PHONE[1:]
+                await mocks.send_live(transcript("output", question, at - 350, at - 50))
             await mocks.send_live(transcript("input", text, at, at + 500))
             await mocks.send_live(delegation(f"del-v{i}", at + 600))
             await wait_for(outputs_back(tool), 15)

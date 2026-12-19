@@ -134,7 +134,7 @@ function renderTree(){
   // ROOT: Event Log (wired via audit)
   t.append(node(0,{kind:"eventlog",id:"all",root:true,icon:"\\u2630",label:"Event Log",count:DATA.audit.length,tag:"audit",onSelect:true}));
 }
-function userLabel(r){return (r.root?"Root: ":"")+(r.phone_number||"revoked")}
+function userLabel(r){return r?(r.root?"Root: ":"")+(r.phone_number||"revoked"):"unavailable"}
 function userById(id){return DATA.registrations.find((r)=>r.diagnostic_id===id)}
 
 function sandboxLabel(r){return r.provider_id==="assigned"?"assigned":(r.provider_id?String(r.provider_id).slice(0,10)+"\\u2026":"unassigned")}

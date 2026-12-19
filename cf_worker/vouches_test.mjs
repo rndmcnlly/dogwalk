@@ -7,7 +7,7 @@ import { stripTypeScriptTypes } from "node:module";
 import vm from "node:vm";
 
 const { outputFiles } = await build({ entryPoints: ["src/vouches.ts"], bundle: true, write: false, format: "esm" });
-const { vouch, retract, listVouches, trackCreate, deleteRevokedSandboxes, confirmsVouch, speakablePhone, normalizeRecipient } =
+const { vouch, retract, listVouches, trackCreate, deleteRevokedSandboxes, confirmsVouch, speakablePhone, normalizeRecipient, vouchQuestion } =
   await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString("base64")}`);
 const db = new DatabaseSync(":memory:");
 db.exec(readFileSync("schema.sql", "utf8"));
@@ -39,9 +39,35 @@ const env = {
   },
 };
 const disconnected = new Set();
+// Exercise the accepted-call cleanup outbox across provider and network failures.
+const worker = readFileSync("src/index.ts","utf8");
+const cleanup = worker.slice(worker.indexOf("async function queueLiveHangup("), worker.indexOf("async function decideLiveCall("));
+const responses = [503, null, 404, 204];
+const {queueLiveHangup, retryLiveHangups} = vm.runInNewContext(
+  stripTypeScriptTypes(`${cleanup}\n({queueLiveHangup, retryLiveHangups})`), {
+    async decideLiveCall(_, id, action) {
+      assert.equal(action,"hangup");
+      const status = responses.shift();
+      if (status === null) throw new Error("offline");
+      return {status,ok:status===204};
+    }
+  });
+const pendingHangups = () => db.prepare("SELECT count(*) AS n FROM pending_live_hangups").get().n;
+await queueLiveHangup(env,"withdrawn");
+assert.equal(pendingHangups(),1);
+for (const remaining of [1,0]) {
+  db.exec("UPDATE pending_live_hangups SET retry_at=0");
+  await retryLiveHangups(env);
+  assert.equal(pendingHangups(),remaining);
+}
+await queueLiveHangup(env,"attach-failed");
+assert.equal(pendingHangups(),0);
+assert.equal(responses.length,0);
 const phone = i => `+1202555010${i}`;
-const readback = `Voice: Confirm ${speakablePhone(phone(2))}?`;
-assert(confirmsVouch([readback, "Caller: Yes."], phone(2)));
+const readback = `Voice: ${vouchQuestion("vouch_for_number",phone(2))}`;
+assert(confirmsVouch([readback, "Caller: Yes."], phone(2), "vouch_for_number"));
+assert(!confirmsVouch([readback, "Caller: Yes."], phone(2), "retract_vouch"));
+assert(!confirmsVouch([`Voice: Confirm ${speakablePhone(phone(2))}?`, "Caller: Yes."], phone(2), "vouch_for_number"));
 for (const reply of ["cancel", "no", "yes, wait", "a different number", "what time is it?"])
   assert(!confirmsVouch([readback, `Caller: ${reply}`], phone(2)));
 assert(!confirmsVouch(["Caller: Yes"], phone(2)));
@@ -58,7 +84,7 @@ const methods = ["receiveDelegation", "manageVouch"].map(name => {
 let mutations = 0;
 const session = vm.runInNewContext(stripTypeScriptTypes(`new class { ${methods.join("\n")}\n}()`), {
   confirmsVouch, speakablePhone, normalizeRecipient, requiredString: (args, k) => args[k],
-  vouch: () => ++mutations,
+  vouchQuestion, listVouches: () => [], vouch: () => ++mutations,
 });
 Object.assign(session, {userId:1, callSid:"call", callerTurn:0, liveAttached:true, env:{}, heard:[],
   delegations:new Set(), timing(){}, async record(){}, async orchestratorEvent(){}, async callerCountry(){return "US";}});
@@ -81,6 +107,7 @@ await assert.rejects(() => change(previous), /superseded/);
 assert.equal(mutations, 0);
 assert((await change()).readback);
 await handoff(readback, "Caller: Yes.");
+await session.manageVouch("list_vouches", {}, session.callerTurn);
 assert.equal(await change(), 1);
 assert((await change()).readback);
 assert.equal(mutations, 1);
@@ -136,6 +163,11 @@ visible = true;
 db.exec("UPDATE pending_sandbox_creates SET next_check=0");
 assert(await deleteRevokedSandboxes(env));
 assert.deepEqual(removed.sort(), ["/sandboxes/guest", "/sandboxes/late"]);
+db.exec(`INSERT INTO sandbox_deletions(provider_id,user_id,reaped_at,next_attempt_at,noticed_at,superseded)
+  VALUES('loser',1,0,0,0,1),('ordinary',1,0,0,NULL,0)`);
+assert(await deleteRevokedSandboxes(env));
+assert.equal(removed.at(-1),"/sandboxes/loser");
+assert.equal(removed.length,3);
 assert.equal(db.prepare("SELECT count(*) AS n FROM pending_sandbox_creates").get().n, 0);
 assert.equal(lookup(2), undefined);
 await assert.rejects(() => c(vouch, 5)); // Old call resumed after a re-vouch.

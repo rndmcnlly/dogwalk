@@ -68,6 +68,10 @@ BEGIN SELECT RAISE(ABORT, 'retract a vouch before replacing it'); END;
 -- may forget these objects. No call can restore a former binding by number.
 CREATE TABLE archived_users AS SELECT * FROM users;
 CREATE UNIQUE INDEX archived_users_id ON archived_users(id);
+ALTER TABLE sandbox_deletions ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE pending_live_hangups (
+  session_id TEXT PRIMARY KEY, retry_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE pending_sandbox_creates (
   name TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id),

@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS sandbox_assignments (
 -- deleted_at as a tombstone, so a stale label listing is never adopted, and as the notice the
 -- User's next Opening consumes (noticed_at).
 CREATE TABLE IF NOT EXISTS sandbox_deletions (
+  superseded INTEGER NOT NULL DEFAULT 0,
   provider_id TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id),
   reaped_at INTEGER NOT NULL,
@@ -97,6 +98,10 @@ CREATE TABLE IF NOT EXISTS sandbox_deletions (
   last_error TEXT,
   deleted_at INTEGER,
   noticed_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS pending_live_hangups (
+  session_id TEXT PRIMARY KEY, retry_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (

@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 const source = readFileSync(new URL("src/voice_session.ts", import.meta.url), "utf8");
-const methods = ["maintainSandbox", "scheduleAlarm", "alarm", "runningTurns", "currentAssignment", "protectWork"].map(name => {
+const methods = ["maintainSandbox", "scheduleAlarm", "alarm", "runningTurns", "currentAssignment", "protectWork", "persistSessions"].map(name => {
   const start = source.search(new RegExp(`  (?:private )?(?:async )?${name}\\(`));
   assert(start >= 0, name);
   return source.slice(start, source.indexOf("\n  }", start) + 4);
@@ -127,10 +127,38 @@ test("a waiting turn cannot starve a second runnable turn or silently grant perm
   await h.advance(20);
   assert.equal(h.calls.idle,13);
   assert(h.session.permissions.has("permission"));
+  assert(h.session.connected && h.alarm());
+  h.session.permissions.clear();
+  await h.advance(6);
+  assert(h.calls.idle>13);
   h.session.liveAttached=true;
-  h.session.monitoringSuspended=false;
   await h.advance(10);
   assert(h.calls.idle>13);
+});
+
+test("a turn first seen during catch-up keeps the machine awake",async()=>{
+  const h=setup();
+  h.session.active={};
+  h.session.catchUp=async()=>{
+    h.session.active={two:{type:"running"}};
+    h.running.turnState="stopped";
+    h.session.sessions.set("b",{id:"b",agentSessionId:"two",turnState:"in_progress"});
+  };
+  await h.advance(6);
+  assert.equal(h.calls.idle,2);
+});
+
+test("lease release failure preserves completion while admission still fails closed",async()=>{
+  const {session,running}=setup();
+  let saved;
+  session.state.storage.put=async(_,rows)=>{saved=rows[0].turnState;};
+  session.projectedWork=true;
+  session.protectWork=async()=>{throw new Error("D1 unavailable");};
+  running.turnState="stopped";
+  await session.persistSessions();
+  assert.equal(saved,"stopped");
+  running.turnState="in_progress";
+  await assert.rejects(session.persistSessions(),/D1 unavailable/);
 });
 
 test("live calls without work stay up; stale work and provider pauses do not trigger starts", async()=>{

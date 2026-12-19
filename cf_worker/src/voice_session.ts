@@ -8,7 +8,7 @@ import {
   newBrowserSecret, newPairingCode, PAIRED_IDLE_MS, PAIRED_MAX_MS,
   PAIRING_CODE_TTL_MS, sha256Hex, toHex,
 } from "./pairing";
-import { confirmsVouch, listVouches, normalizeRecipient, retract, speakablePhone, vouch } from "./vouches";
+import { confirmsVouch, listVouches, normalizeRecipient, retract, vouch, vouchQuestion } from "./vouches";
 import { PAIR_BUILD } from "./pair_page";
 import { isOpenAiHost, producerFields } from "./otlp";
 import { childOf, formatTraceparent, newRootContext, parseTraceparent, spanFields, type TraceContext } from "./trace_context";
@@ -871,6 +871,7 @@ export class VoiceSession {
   // Background Agent Connection: talking starts before the Sandbox is reachable.
   private agentConnectAttempt: Promise<void> | null = null;
   private nextIdleReset = 0;
+  private permissionRecheck = 0;
   private nextLifetimeReset = 0;
   private workCheckFailedAt = 0;
   private monitoringSuspended = false;
@@ -1066,25 +1067,38 @@ export class VoiceSession {
         this.ensureAgent();
         return;
       }
-      const active = (await this.agentFetch("GET", "/api/session/active", undefined, {timeoutMs: 8_000})).data;
+      // A preview request itself can count as activity. Keep listening for
+      // answers, but give a blocked VM a full idle interval before polling it.
+      const blocked = () => this.runningTurns().every(s => [...this.permissions.values()].some(p => p.sessionId === s.id));
+      if (now < this.permissionRecheck && blocked()) {
+        this.workCheckFailedAt = 0;
+        this.nextIdleReset = now + 5 * 60_000;
+        return;
+      }
+      const readActive = async () => (await this.agentFetch("GET", "/api/session/active", undefined, {timeoutMs: 8_000})).data;
+      let active = await readActive();
       if (!active || typeof active !== "object" || Array.isArray(active) || this.revoked || id !== this.attachedSandboxId) return;
       if (this.runningTurns().some(s => !active[s.agentSessionId])) {
         const reconcile = this.agentEventChain.then(() => this.catchUp());
         this.agentEventChain = reconcile.catch(() => undefined);
         await reconcile;
+        active = await readActive();
+        if (!active || typeof active !== "object" || Array.isArray(active) || this.revoked || id !== this.attachedSandboxId) return;
       }
       // A co-present client may have answered while a permission event was lost.
       for (const s of this.runningTurns()) {
         if ([...this.permissions.values()].some(p => p.sessionId === s.id)) await this.syncPermissions(s);
       }
-      const waiting = new Set([...this.permissions.values()].map(p => p.sessionId));
-      const runnable = this.runningTurns().some(s => active[s.agentSessionId] && !waiting.has(s.id));
-      if (!runnable && !this.liveAttached) {
-        this.monitoringSuspended = true;
-        this.closeAgent("no unattended work");
+      if (!this.liveAttached && !this.runningTurns().some(s => active[s.agentSessionId])) return;
+      if (!this.liveAttached && blocked()) {
+        if (!await this.protectWork(id, true)) return;
+        this.workCheckFailedAt = 0;
+        this.permissionRecheck = now + 16 * 60_000;
+        this.nextIdleReset = now + 5 * 60_000;
         return;
       }
     }
+    this.permissionRecheck = 0;
     if (this.runningTurns().length) {
       if (!await this.protectWork(id, true)) return;
     } else if (!this.liveAttached) return;
@@ -3327,7 +3341,7 @@ export class VoiceSession {
     const lines = this.takeTranscript(offsetMs);
     this.callerTurn++;
     if (this.pendingVouch && (this.pendingVouch.turn + 1 !== this.callerTurn ||
-        !confirmsVouch(lines, this.pendingVouch.phone))) this.pendingVouch = null;
+        !confirmsVouch(lines, this.pendingVouch.phone, this.pendingVouch.name))) this.pendingVouch = null;
     if (Number.isFinite(offsetMs)) this.lastHandoff = { id: delegationId, offsetMs, voiceAtMs: Infinity };
     await this.record("voice.delegation.received", { delegation_id: delegationId, started_ms: startedMs, ms: Date.now() - startedMs });
     this.timing("handoff.queued", { delegation_id: delegationId,
@@ -3914,9 +3928,9 @@ export class VoiceSession {
   private async manageVouch(name: string, args: Record<string, unknown>, turn: number) {
     const user = this.userId, call = this.callSid;
     if (!user || !call || !this.liveAttached || this.revoked) throw new Error("Access changes need a live call.");
+    if (name === "list_vouches") return listVouches(this.env.DB, user, call);
     const pending = this.pendingVouch;
     this.pendingVouch = null;
-    if (name === "list_vouches") return listVouches(this.env.DB, user, call);
     const { phone } = normalizeRecipient(requiredString(args, "recipient_phone"), await this.callerCountry() === "US");
     if (phone === this.phone) throw new Error("That is your own number.");
     if (!this.liveAttached || this.callSid !== call || this.revoked) throw new Error("Call ended.");
@@ -3924,7 +3938,7 @@ export class VoiceSession {
       throw new Error("Request superseded. Ask again before changing access.");
     if (args.caller_confirmed_readback !== true || pending?.name !== name || pending.phone !== phone || pending.call !== call || pending.turn + 1 !== turn) {
       this.pendingVouch = { name, phone, call, turn };
-      return { ok: false, readback: speakablePhone(phone), instruction: "Read the number and consequence aloud. Wait for a new explicit yes." };
+      return { ok: false, readback: vouchQuestion(name, phone), instruction: "Use say to speak readback verbatim, with no other words. Wait for a new explicit yes." };
     }
     this.pendingVouch = null;
     return name === "retract_vouch" ? retract(this.env, user, call, phone) : vouch(this.env, user, call, phone);
@@ -5032,6 +5046,7 @@ export class VoiceSession {
     const permission = this.permissions.get(requestId);
     if (!permission) return;
     this.permissions.delete(requestId);
+    this.permissionRecheck = this.nextIdleReset = 0;
     const reply = typeof data.reply === "string" ? data.reply : null;
     await this.record("agent.permission.resolved_elsewhere", { alias: permission.alias, reply });
     await this.orchestratorEvent(`[harness event] permission_resolved: ${JSON.stringify({ alias: permission.alias, reply, elsewhere: true })}`, false);
@@ -5168,7 +5183,12 @@ export class VoiceSession {
     if (working !== this.projectedWork && this.sandboxId && !this.revoked) {
       this.projectedWork = working;
       if (working) this.monitoringSuspended = false;
-      if (!await this.protectWork(this.sandboxId, working) && working) throw new Error("Assignment ended");
+      if (working) {
+        if (!await this.protectWork(this.sandboxId, true)) throw new Error("Assignment ended");
+      } else {
+        // A missed release expires by itself. Completion must still reach the caller.
+        await this.protectWork(this.sandboxId, false).catch(() => console.warn("Work protection will expire"));
+      }
       await this.scheduleAlarm();
     }
   }
@@ -5177,7 +5197,7 @@ export class VoiceSession {
     this.closeAgent("Sandbox replaced");
     this.sandboxId = this.attachedSandboxId = null;
     this.projectedWork = false;
-    this.nextIdleReset = this.nextLifetimeReset = this.workCheckFailedAt = 0;
+    this.permissionRecheck = this.nextIdleReset = this.nextLifetimeReset = this.workCheckFailedAt = 0;
     this.endedExecutions.clear();
     this.undelivered.clear();
     this.steers = [];

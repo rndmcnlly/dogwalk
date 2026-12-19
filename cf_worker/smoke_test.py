@@ -356,7 +356,8 @@ def run_tests(
         assert post(base_url, "/voice/" + route, {"From": TEST_PHONE, "CallSid": "CA_LEGACY"}, token)[0] == 404
     status, body = post(base_url, "/voice", {"From": OTHER_PHONE, "CallSid": "CA_TEST1"}, token)
     assert status == 200 and "vouch" in body and "<Hangup" in body and DaytonaMock.create_count == 0
-    assert "<Dial" not in post(base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_TEST1"}, token)[1]
+    status, body = post(base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_TEST1"}, token)
+    assert status == 200 and "<Hangup" in body and "<Dial" not in body
 
     # Talk first: a registered caller is dialed straight to the Voice Agent while the new
     # Sandbox is still being created; there is no wake-up loop.
@@ -682,7 +683,8 @@ def run_tests(
     )
 
     if mock_daytona:
-        assert "<Dial" not in post(base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_TEST2"}, token)[1]
+        status, body = post(base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_TEST2"}, token)
+        assert status == 200 and "<Hangup" in body and "<Dial" not in body
         provider_route_checks(base_url, token, operator_headers)
     print("Caller ID, Sandbox, operator and provider timing checks passed")
     return 0

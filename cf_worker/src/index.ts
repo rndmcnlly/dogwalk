@@ -300,7 +300,8 @@ async function updateAssignment(env: Env, user: User, sandbox: DaytonaSandbox, e
   const result = await env.DB.prepare(
     `UPDATE sandbox_assignments
         SET provider_id = ?, state = ?, error = ?, last_checked_at = ?
-      WHERE user_id = ? AND provider_id IS ? AND user_id IN (SELECT id FROM active_users)`,
+      WHERE user_id = ? AND provider_id IS ? AND user_id IN (SELECT id FROM active_users)
+        AND NOT EXISTS (SELECT 1 FROM sandbox_deletions WHERE provider_id=?)`,
   ).bind(
     sandbox.id,
     sandbox.status,
@@ -308,6 +309,7 @@ async function updateAssignment(env: Env, user: User, sandbox: DaytonaSandbox, e
     Math.floor(Date.now() / 1000),
     user.id,
     expected,
+    sandbox.id,
   ).run();
   return result.meta.changes === 1;
 }
@@ -344,7 +346,11 @@ async function ensureSandboxAssignment(env: Env, user: User): Promise<SandboxAss
     throw new Error("multiple matching Daytona sandboxes");
   }
   if (discovered.length === 1) {
-    await updateAssignment(env, user, discovered[0], null);
+    const found = discovered[0];
+    if (await updateAssignment(env, user, found, null) && found.name) {
+      await env.DB.prepare("DELETE FROM pending_sandbox_creates WHERE user_id=? AND name=?")
+        .bind(user.id, found.name).run();
+    }
     return (await getAssignment(env, user))!;
   }
 
@@ -367,9 +373,12 @@ async function ensureSandboxAssignment(env: Env, user: User): Promise<SandboxAss
   if (!await updateAssignment(env, user, sandbox, null)) {
     // A concurrent discovery may already have adopted this exact Sandbox.
     if ((await getAssignment(env, user))?.provider_id !== sandbox.id) {
-      await env.DB.prepare(`INSERT OR IGNORE INTO sandbox_deletions(provider_id,user_id,reaped_at,next_attempt_at)
-        VALUES (?,?,unixepoch(),unixepoch())`).bind(sandbox.id, user.id).run();
-      await env.DB.prepare("DELETE FROM pending_sandbox_creates WHERE name=?").bind(name).run();
+      await env.DB.batch([
+        env.DB.prepare(`INSERT OR IGNORE INTO sandbox_deletions(provider_id,user_id,reaped_at,next_attempt_at,noticed_at,superseded)
+          SELECT ?,?,unixepoch(),unixepoch(),unixepoch(),1
+          WHERE NOT EXISTS (SELECT 1 FROM sandbox_assignments WHERE provider_id=?)`).bind(sandbox.id, user.id, sandbox.id),
+        env.DB.prepare("DELETE FROM pending_sandbox_creates WHERE name=? AND user_id=?").bind(name,user.id),
+      ]);
       await deleteRevokedSandboxes(env);
       throw new Error("Provisioning superseded");
     }
@@ -510,7 +519,7 @@ interface SandboxDeletion {
 async function deleteReapedSandboxes(env: Env): Promise<void> {
   const { results } = await env.DB.prepare(
     `SELECT provider_id, user_id, attempts FROM sandbox_deletions
-      WHERE deleted_at IS NULL AND next_attempt_at <= unixepoch() ORDER BY next_attempt_at LIMIT ?`,
+      WHERE deleted_at IS NULL AND superseded=0 AND next_attempt_at <= unixepoch() ORDER BY next_attempt_at LIMIT ?`,
   ).bind(SANDBOX_DELETE_BATCH).all<SandboxDeletion>();
   for (const row of results) {
     const detail = { user_id: row.user_id, provider_id: row.provider_id };
@@ -637,7 +646,7 @@ const jsonResponse = (value: unknown, status = 200, extra: Record<string, string
 
 async function diagnosticsSnapshot(env: Env, verbose: boolean): Promise<Record<string, unknown>> {
 
-  const registrationResult = await env.DB.prepare(
+  const [registrationResult, edges] = await env.DB.batch<Record<string, unknown>>([env.DB.prepare(
     `SELECT 'user-' || u.id AS diagnostic_id, u.id AS user_id, u.home_phone AS phone_number,
             u.home_used_at, u.registered_at, u.last_seen_at, u.reaped_at, u.identity_hash,
             s.provider_id, s.state, s.error, s.created_at AS sandbox_created_at, s.last_checked_at,
@@ -646,10 +655,10 @@ async function diagnosticsSnapshot(env: Env, verbose: boolean): Promise<Record<s
        LEFT JOIN sandbox_assignments s ON s.user_id = u.id
       WHERE u.id NOT IN (SELECT id FROM archived_users)
       ORDER BY u.registered_at DESC`,
-  ).all<Record<string, unknown>>();
+  ), env.DB.prepare(`SELECT 'user-' || sponsor_id AS sponsor,
+    'user-' || recipient_id AS recipient, created_at FROM vouches ORDER BY created_at`)]);
   const registrations = registrationResult.results ?? [];
-  const vouches = (await env.DB.prepare(`SELECT 'user-' || sponsor_id AS sponsor,
-    'user-' || recipient_id AS recipient, created_at FROM vouches ORDER BY created_at`).all()).results;
+  const vouches = edges.results;
   await Promise.all(registrations.map(async (row) => {
     const providerId = row.provider_id;
     if (typeof providerId !== "string") return;
@@ -670,7 +679,8 @@ async function diagnosticsSnapshot(env: Env, verbose: boolean): Promise<Record<s
   const auditResult = await env.DB.prepare(
     `SELECT id, ts, event, phone_number, call_sid, detail
        FROM audit_log l WHERE NOT EXISTS (SELECT 1 FROM archived_users a
-         WHERE a.registered_call_sid=l.call_sid OR a.home_phone=l.phone_number
+         WHERE a.registered_call_sid=l.call_sid OR (a.home_phone=l.phone_number AND NOT EXISTS
+           (SELECT 1 FROM voice_calls c WHERE c.call_sid=l.call_sid AND c.user_id IS NOT NULL))
             OR a.id=(SELECT user_id FROM voice_calls WHERE call_sid=l.call_sid))
        ORDER BY id DESC LIMIT 100`,
   ).all<Record<string, unknown>>();
@@ -1054,6 +1064,7 @@ export default {
       return;
     }
     ctx.waitUntil(deleteRevokedSandboxes(env));
+    ctx.waitUntil(retryLiveHangups(env));
     ctx.waitUntil(forgetReapedUsers(env));
     ctx.waitUntil(processTwilioJobs(env));
   },
@@ -1417,13 +1428,19 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
     return new Response(null, { status: 204 });
   }
 
-  if (!await callUser(env, context.callSid, caller.phone_number)) {
-    await decideLiveCall(env, liveSessionId, "hangup");
-    return new Response(null, { status: 204 });
+  let attached: Response;
+  try {
+    if (!await callUser(env, context.callSid, caller.phone_number)) {
+      await queueLiveHangup(env, liveSessionId);
+      return new Response(null, { status: 204 });
+    }
+    attached = await object.fetch("https://voice-session/attach", { method: "POST", headers });
+  } catch (error) {
+    await queueLiveHangup(env, liveSessionId);
+    throw error;
   }
-  const attached = await object.fetch("https://voice-session/attach", { method: "POST", headers });
   if (!attached.ok) {
-    await decideLiveCall(env, liveSessionId, "hangup");
+    await queueLiveHangup(env, liveSessionId);
     await audit(env, "voice.live.attach.failed", caller.phone_number, context.callSid, {
       status: attached.status,
       detail: (await attached.text()).slice(0, 200),
@@ -1437,6 +1454,24 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
 // ok, or the provider's refusal: its HTTP status and error code (insufficient_quota when the
 // account is out of credit).
 interface LiveDecision { ok: boolean; status: number; code: string | null }
+
+async function queueLiveHangup(env: Env, id: string): Promise<void> {
+  await env.DB.prepare("INSERT OR IGNORE INTO pending_live_hangups(session_id) VALUES (?)").bind(id).run();
+  await attemptLiveHangup(env, id);
+}
+
+async function attemptLiveHangup(env: Env, id: string): Promise<void> {
+  await env.DB.prepare("UPDATE pending_live_hangups SET retry_at=unixepoch()+60 WHERE session_id=?").bind(id).run();
+  const result = await decideLiveCall(env, id, "hangup").catch(() => null);
+  if (result && (result.ok || result.status === 404 || result.status === 410))
+    await env.DB.prepare("DELETE FROM pending_live_hangups WHERE session_id=?").bind(id).run();
+}
+
+async function retryLiveHangups(env: Env): Promise<void> {
+  const rows = await env.DB.prepare(`SELECT session_id FROM pending_live_hangups
+    WHERE retry_at<=unixepoch() ORDER BY retry_at LIMIT 20`).all<{session_id:string}>();
+  await Promise.all(rows.results.map(row => attemptLiveHangup(env, row.session_id)));
+}
 
 async function decideLiveCall(
   env: Env,
