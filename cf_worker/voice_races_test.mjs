@@ -78,3 +78,17 @@ test("a failed list keeps permission recovery pending until a verified retry", a
   assert.equal(voice.permissions.get("waiting"),p);
   assert.equal(voice.permissionRetries.size,0);
 });
+
+test("unattended permission read cannot clear a later withdrawal; catch-up reports absence", async () => {
+  const {voice,session} = fixture();
+  const p = {sessionId:session.id,requestId:"waiting",title:"run tests"};
+  voice.agentFetch = async () => ({data:[]});
+  const stale = voice.syncPermissions(session);
+  voice.permissionRetries.set(session,[p]);
+  await stale;
+  assert.deepEqual(voice.permissionRetries.get(session),[p]);
+  assert.equal(voice.notifications.length,0);
+  await voice.syncPermissions(session);
+  assert.equal(voice.permissionRetries.size,0);
+  assert.match(voice.notifications[0],/permission_no_longer_pending.*run tests/);
+});

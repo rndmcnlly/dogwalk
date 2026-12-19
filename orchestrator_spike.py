@@ -155,6 +155,7 @@ class ManagedSession:
     turns: list[PromptTurn] = field(default_factory=list)
     permissions: dict[str, dict] = field(default_factory=dict)  # local id -> {request_id, title, options}
     checking: dict[str, dict] = field(default_factory=dict)  # withdrawn, awaiting a verified list
+    interrupting: dict[str, dict] = field(default_factory=dict)  # interrupt result still unknown
     tools: dict[str, str] = field(default_factory=dict)         # tool call id -> name
     undelivered: dict[str, str] = field(default_factory=dict)  # inbox id -> text, from every client's inbox events
     executions: int = 0                  # executions started, or found running on catch-up: a turn-end check's fence
@@ -253,7 +254,7 @@ class SessionManager:
                     delivery = "Nothing was under way to interrupt. Guidance admitted; do not resend."
                 else:
                     for pid in withdrawn:
-                        session.checking.pop(pid, None)
+                        session.interrupting.pop(pid, None)
             except Exception:   # the steer was admitted, so it must not be sent again
                 await self._reconcile_withdrawn(session, withdrawn)
                 delivery = "the interrupt failed, so the Agent reads this when the step under way ends instead; do not send it again"
@@ -299,24 +300,40 @@ class SessionManager:
                 await self._reconcile_withdrawn(s, withdrawn)
             else:
                 for pid in withdrawn:
-                    s.checking.pop(pid, None)
+                    s.interrupting.pop(pid, None)
         except Exception:   # not interrupted: its Permission Requests are still pending
             await self._reconcile_withdrawn(s, withdrawn)
             raise
         return {"alias": alias, "note": "Cancellation requested; the stop event confirms it."}
 
     async def _reconcile_withdrawn(self, session: ManagedSession, withdrawn: dict[str, dict]) -> None:
-        if not withdrawn:
+        if withdrawn is not session.checking:
+            for pid, item in withdrawn.items():
+                if session.interrupting.pop(pid, None) is item:
+                    session.checking[pid] = item
+                else:  # reply arrived before the interrupt failure
+                    self._permission_gone(session, pid)
+        snapshot = session.checking.copy()
+        if not snapshot:
             return
         try:
             listed = await self.agent.request("GET", f"{self._path(session)}/permission")
             pending = {item["id"] for item in listed["data"]}
         except Exception:
             return  # inspect or resolve retries without exposing stale options
-        for pid, item in list(withdrawn.items()):
-            if session.checking.pop(pid, None) is not item:
+        self._apply_permission_list(session, snapshot, pending)
+
+    def _permission_gone(self, session: ManagedSession, pid: str) -> None:
+        self.events.put_nowait({"kind": "permission_no_longer_pending", "alias": session.alias, "permission_id": pid})
+
+    def _apply_permission_list(self, session: ManagedSession, snapshot: dict[str, dict], pending: set[str]) -> None:
+        for pid, item in snapshot.items():
+            if session.checking.get(pid) is not item:
                 continue  # reply received while the read was in flight
-            if item["request_id"] in pending and not any(p["request_id"] == item["request_id"] for p in session.permissions.values()):
+            del session.checking[pid]
+            if item["request_id"] not in pending:
+                self._permission_gone(session, pid)
+            elif not any(p["request_id"] == item["request_id"] for p in session.permissions.values()):
                 session.permissions[pid] = item
 
     async def resolve_permission(self, alias: str, permission_id: str, option_id: str) -> dict:
@@ -369,17 +386,17 @@ class SessionManager:
                 elif running and not s.running:
                     self._start_turn(s)
                     self.events.put_nowait({"kind": "turn_started_elsewhere", "alias": s.alias})
-                pending = (await self.agent.request("GET", f"{self._path(s)}/permission")).get("data") or []
+                checking, presented = s.checking.copy(), s.permissions.copy()
+                known = {p["request_id"] for p in [*checking.values(), *presented.values(), *s.interrupting.values()]}
+                pending = (await self.agent.request("GET", f"{self._path(s)}/permission"))["data"]
                 held = {p.get("id") for p in pending}
-                for pid, item in list(s.checking.items()):
-                    if item["request_id"] in held:
-                        s.permissions[pid] = item
-                    del s.checking[pid]
-                for pid, p in list(s.permissions.items()):   # answered while away, here or elsewhere
-                    if p["request_id"] not in held:
+                self._apply_permission_list(s, checking, held)
+                for pid, p in presented.items():
+                    if s.permissions.get(pid) is p and p["request_id"] not in held:
                         del s.permissions[pid]
                 for request in pending:
-                    self._on_permission(request)
+                    if request["id"] not in known:
+                        self._on_permission(request)
             log("agent", "caught up after reconnecting", DIM)
         except Exception as exc:
             log("agent", f"catch-up failed: {exc}", YELLOW)
@@ -412,7 +429,7 @@ class SessionManager:
         # Forgotten before an interrupt that ends them, so the permission.replied it causes is not
         # taken for another client's answer; the caller restores them if the interrupt fails.
         withdrawn = dict(session.permissions)
-        session.checking.update(withdrawn)
+        session.interrupting.update(withdrawn)
         session.permissions.clear()
         return withdrawn
 
@@ -558,9 +575,13 @@ class SessionManager:
     def _on_permission_replied(self, data: dict) -> None:
         # One Dogwalk sent was forgotten before sending, so a request still held was answered elsewhere.
         for session in self.sessions.values():
+            for pid, p in list(session.interrupting.items()):
+                if p["request_id"] == data.get("requestID"):
+                    del session.interrupting[pid]
             for pid, p in list(session.checking.items()):
                 if p["request_id"] == data.get("requestID"):
                     del session.checking[pid]
+                    self._permission_gone(session, pid)
             for pid, p in list(session.permissions.items()):
                 if p["request_id"] == data.get("requestID"):
                     del session.permissions[pid]

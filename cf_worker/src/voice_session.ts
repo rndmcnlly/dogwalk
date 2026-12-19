@@ -1731,15 +1731,30 @@ export class VoiceSession {
   // Pending Permission Requests as the Agent holds them: new ones are presented, and ones
   // answered meanwhile, here or by another client, are forgotten.
   private async syncPermissions(session: ManagedSession): Promise<void> {
+    const withdrawn = this.permissionRetries.get(session);
+    const held = [...this.permissions.values()].filter(p => p.sessionId === session.id);
     const listed = await this.agentFetch("GET", `/api/session/${encodeURIComponent(session.agentSessionId)}/permission`);
     if (!Array.isArray(listed.data)) throw new Error("Permission list unavailable");
+    if (this.sessions.get(session.id) !== session || this.permissionRetries.get(session) !== withdrawn) return;
     const requests: Array<Record<string, any>> = listed.data;
     const pending = new Set(requests.map((item) => String(item?.id)));
-    for (const [requestId, permission] of this.permissions) {
-      if (permission.sessionId === session.id && !pending.has(requestId)) this.permissions.delete(requestId);
+    for (const p of held) {
+      if (this.permissions.get(p.requestId) === p && !pending.has(p.requestId)) this.permissions.delete(p.requestId);
     }
-    for (const request of requests) await this.receivePermission(request);
-    this.permissionRetries.delete(session);
+    if (withdrawn) {
+      this.permissionRetries.delete(session);
+      for (const p of withdrawn) if (pending.has(p.requestId)) this.permissions.set(p.requestId, p);
+      // A lost response cannot establish who ended the request.
+      for (const p of withdrawn) if (!pending.has(p.requestId)) {
+        await this.orchestratorEvent(`[harness event] permission_no_longer_pending: ${JSON.stringify({
+          alias: session.alias, title: p.title,
+        })}`, false);
+      }
+    }
+    const known = new Set([...held, ...(withdrawn ?? [])].map(p => p.requestId));
+    for (const request of requests) {
+      if (!known.has(request.id)) await this.receivePermission(request);
+    }
   }
 
   private async handleLiveMessage(event: MessageEvent, receivedMs = Date.now()): Promise<void> {
@@ -4716,22 +4731,7 @@ export class VoiceSession {
     // Serialize the read with replies. A later reply queued during the read
     // removes the request again. Never recreate an option on a failed lookup.
     const reconcile = this.agentEventChain.then(async () => {
-      const listed = await this.agentFetch("GET", `/api/session/${encodeURIComponent(session.agentSessionId)}/permission`);
-      if (this.sessions.get(session.id) !== session || this.permissionRetries.get(session) !== withdrawn ||
-          !Array.isArray(listed.data)) return;
-      const pending = new Set(listed.data.map((item: any) => item.id));
-      this.permissionRetries.delete(session);
-      for (const p of withdrawn) {
-        if (pending.has(p.requestId)) this.permissions.set(p.requestId, p);
-        else {
-          // A lost interrupt response cannot distinguish our rejection from
-          // another client's answer. Report only the confirmed absence.
-          this.permissions.delete(p.requestId);
-          await this.orchestratorEvent(`[harness event] permission_no_longer_pending: ${JSON.stringify({
-            alias: session.alias, title: p.title,
-          })}`, false);
-        }
-      }
+      if (this.permissionRetries.get(session) === withdrawn) await this.syncPermissions(session);
     });
     this.agentEventChain = reconcile.catch(() => undefined);
     await this.agentEventChain;
