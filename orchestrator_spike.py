@@ -235,7 +235,7 @@ class SessionManager:
                 self.steers.remove(steer)
             raise
         steer["inbox_id"] = steer["inbox_id"] or admitted.get("data", {}).get("id")
-        delivery = "Guidance admitted; delivery unconfirmed. Do not resend."
+        delivery = "Guidance admitted; delivery unconfirmed. No interrupt sent. Do not resend."
         try:
             pending = [] if ended else (await self.agent.request("GET", f"{self._path(session)}/inbox"))["data"]
         except Exception:
@@ -246,7 +246,8 @@ class SessionManager:
             try:
                 result = await self.agent.request("POST", f"{self._path(session)}/interrupt?resume=true")
                 if result.get("interrupted") is False:
-                    delivery = "nothing was under way to interrupt; the Agent reads this at once"
+                    session.permissions.update(withdrawn)
+                    delivery = "Nothing was under way to interrupt. Guidance admitted; do not resend."
             except Exception:   # the steer was admitted, so it must not be sent again
                 session.permissions.update(withdrawn)
                 delivery = "the interrupt failed, so the Agent reads this when the step under way ends instead; do not send it again"

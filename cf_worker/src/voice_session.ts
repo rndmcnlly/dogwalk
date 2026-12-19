@@ -4043,12 +4043,12 @@ export class VoiceSession {
 
   // Resets the projection for a Prompt Turn beginning now. Its own trace is persisted with the
   // session, so the turn's end carries the same context under a later call or after eviction.
-  private startTurn(session: ManagedSession, assignment: string | null): TraceContext & { link: TraceContext | null } {
+  private startTurn(session: ManagedSession, assignment: string | null, receivedMs = Date.now()): TraceContext & { link: TraceContext | null } {
     this.endedExecutions.delete(session.id);
     Object.assign(session, { assignment, report: "", toolCalls: [], plan: [], unsaid: "", remark: null, failure: null, outcome: null });
     this.thoughts.delete(session.id);
     session.turnState = "in_progress";
-    session.turnStartedAt = Date.now();
+    session.turnStartedAt = receivedMs;
     session.observedMidTurn = false;
     this.notifyOnly.delete(session);
     this.activityFor(session).begin(session.turnStartedAt);
@@ -4136,6 +4136,7 @@ export class VoiceSession {
     // Prompt Turn (its execution.started makes the check stale), and a Redirect sends no
     // interrupt, which would only stop the work it just started.
     const ended = this.endedExecutions.has(session.id);
+    const execution = this.executionStarts.get(session.id);
     const steer: Steer = { sessionId: session.id, when, guidance, inboxId: null };
     this.steers.push(steer);
     let admitted: Record<string, any>;
@@ -4145,7 +4146,7 @@ export class VoiceSession {
       if (!steer.inboxId) this.steers = this.steers.filter((item) => item !== steer);
       throw error;
     }
-    const inboxId = String(admitted.data?.id ?? "");
+    const inboxId = String(admitted.data?.id ?? steer.inboxId ?? "");
     steer.inboxId ??= inboxId || null;
     let delivery = "Interrupt with resume requested. Delivery is confirmed separately.";
     let interrupted: boolean | null = null;
@@ -4153,7 +4154,9 @@ export class VoiceSession {
     // Interrupt only while this specific item is still awaiting delivery.
     const pending = !ended && inboxId && await this.agentFetch("GET", `${path}/inbox`, undefined, {parent})
       .then(r => Array.isArray(r.data) && r.data.some((item: any) => item.id === inboxId), () => false);
-    if (!pending || session.turnTrace !== parent || this.endedExecutions.has(session.id) || !this.steers.includes(steer)) {
+    if (!pending || session.turnTrace !== parent || session.turnState !== "in_progress" ||
+        this.executionStarts.get(session.id) !== execution || this.endedExecutions.has(session.id) ||
+        !this.steers.includes(steer) || !this.agentConnected() || this.revoked) {
       delivery = "Guidance admitted. Pending delivery could not be confirmed; no interrupt sent. Do not send again.";
     } else {
       // The interrupt also ends a Permission Request the step was waiting on; forgotten first, so
@@ -4182,8 +4185,8 @@ export class VoiceSession {
 
   // A Prompt Turn another client began (DOMAIN.md, Co-presence): projected like Dogwalk's own,
   // without an assignment of Dogwalk's or Following.
-  private async observeTurn(session: ManagedSession, caughtUp = false): Promise<void> {
-    const turnTrace = this.startTurn(session, OBSERVED_ASSIGNMENT);
+  private async observeTurn(session: ManagedSession, caughtUp = false, receivedMs = Date.now()): Promise<void> {
+    const turnTrace = this.startTurn(session, OBSERVED_ASSIGNMENT, receivedMs);
     if (caughtUp) {
       // Keep the observation boundary for finishFromSnapshot's history filter.
       session.observedMidTurn = true;
@@ -4199,10 +4202,10 @@ export class VoiceSession {
   // Steering of ours that reached the session just after its turn ended here: OpenCode starts a
   // new execution with it, which is a new Prompt Turn whose assignment is the guidance, not
   // another client's. The Orchestrator heard the last turn stop, so it hears this one begin.
-  private async turnFromSteer(session: ManagedSession, steer: Steer): Promise<void> {
+  private async turnFromSteer(session: ManagedSession, steer: Steer, receivedMs: number): Promise<void> {
     // An assignment now, not a correction: no delivery beat.
     this.steers = this.steers.filter((item) => item !== steer);
-    const turnTrace = this.startTurn(session, steer.guidance);
+    const turnTrace = this.startTurn(session, steer.guidance, receivedMs);
     await this.persistSessions();
     await this.record("agent.turn.started", { alias: session.alias, agent_session_id: session.agentSessionId,
       started_ms: session.turnStartedAt, ...spanFields(turnTrace), admitted_by: "steer", inbox_id: steer.inboxId,
@@ -4245,7 +4248,7 @@ export class VoiceSession {
   // Agent Termination. How a turn ended matters more than that it ended: each outcome gets its
   // own opening clause.
   private async endPromptTurn(session: ManagedSession, outcome: TurnOutcome,
-    { error, interruptReason, termination }: TurnEndDetail = {}): Promise<void> {
+    { error, interruptReason, termination, receivedMs }: TurnEndDetail = {}): Promise<void> {
     if (session.turnState !== "in_progress") return;
     this.endedExecutions.delete(session.id);
     // Steering parked when the turn ended is moot for it. Steering not yet enqueued, or enqueued
@@ -4253,7 +4256,7 @@ export class VoiceSession {
     const parked = this.undelivered.get(session.id);
     this.steers = this.steers.filter((steer) => steer.sessionId !== session.id || !steer.inboxId || !parked?.has(steer.inboxId));
     const startedMs = session.turnStartedAt ?? null;
-    const endedMs = session.turnEndedAt = Date.now();
+    const endedMs = session.turnEndedAt = receivedMs ?? Date.now();
     this.activityFor(session).end(endedMs);
     const notifyCall = this.notifyOnly.get(session);
     this.notifyOnly.delete(session);
@@ -4786,8 +4789,8 @@ export class VoiceSession {
         // inbox.delivered follows execution.started, so the item it reads is still undelivered here.
         const parked = this.undelivered.get(session.id);
         const steer = this.steers.find((item) => item.sessionId === session.id && item.inboxId && parked?.has(item.inboxId));
-        if (steer) await this.turnFromSteer(session, steer);
-        else await this.observeTurn(session);
+        if (steer) await this.turnFromSteer(session, steer, receivedMs);
+        else await this.observeTurn(session, false, receivedMs);
         return;
       }
       case "session.execution.succeeded":
@@ -4798,7 +4801,7 @@ export class VoiceSession {
         const failure = data.error ? [data.error.type, data.error.message].filter(Boolean).join(": ") : undefined;
         await this.settleTurn(session, type === "session.execution.succeeded" ? "completed"
           : type === "session.execution.interrupted" ? "cancelled" : "failed",
-        { interruptReason: typeof data.reason === "string" ? data.reason : undefined, error: failure || undefined });
+        { receivedMs, interruptReason: typeof data.reason === "string" ? data.reason : undefined, error: failure || undefined });
         return;
       }
       case "session.inbox.enqueued": {
@@ -5981,7 +5984,7 @@ function newManagedSession(alias: string, agentSessionId: string, cwd: string): 
 }
 
 // How a Prompt Turn's end is known beyond its outcome; the error is already a sentence.
-interface TurnEndDetail { error?: string; interruptReason?: string; termination?: AgentTermination }
+interface TurnEndDetail { receivedMs?: number; error?: string; interruptReason?: string; termination?: AgentTermination }
 
 // The gateway path with identifiers folded, so telemetry groups requests by operation.
 function agentRoute(path: string): string {

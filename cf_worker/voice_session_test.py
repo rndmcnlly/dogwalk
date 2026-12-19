@@ -2738,6 +2738,19 @@ async def run_fast_feedback(mocks: SocketMocks, dozer_id: str) -> None:
     await agent.finish(dozer_id)
     await wait_for(lambda: '"announced":true' in latest_user_text(), 10)
     assert said("Maple accepted the assignment.") == said("Maple finished its turn.") == 1
+    # Frame receipt is the observation clock, even after event-chain and storage awaits.
+    def observed_clocks():
+        events = [(r["event"], json.loads(r["detail"])) for r in call_activity_rows("CA_VOICE_TEST2", True)]
+        stamps = {d["agent_event"]: d["ts_ms"] for event, d in events
+                  if event == "voice.timing" and d.get("session_id") == dozer_id and "agent_event" in d}
+        stopped = [d for event, d in events if event == "agent.turn.stopped" and d.get("agent_session_id") == dozer_id]
+        if "session.execution.succeeded" not in stamps or not stopped:
+            return False
+        last = max(stopped, key=lambda d: d["ended_ms"])
+        assert last["started_ms"] == stamps["session.execution.started"]
+        assert last["ended_ms"] == stamps["session.execution.succeeded"]
+        return True
+    await wait_for(observed_clocks, 10)
 
 
 async def run_turn_control(mocks: SocketMocks, sid: str, beats) -> None:
