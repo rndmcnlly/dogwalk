@@ -19,7 +19,7 @@ Phone
   -> Twilio PSTN and deterministic access TwiML (Sandbox start requested, not awaited)
   -> OpenAI GPT-Live over secure SIP (Voice Frontend: speech, no tools)
        -> sideband WebSocket to sandbox-keyed VoiceSession Durable Object
-            -> Session Orchestrator (Responses API tool loop, gpt-6.1-sol)
+            -> Session Orchestrator (Responses API tool loop, gpt-6.3-astra, low reasoning effort)
        -> HTTP (/api/*) and an event WebSocket (/events) through Daytona preview proxy
             -> sandbox_agent_gateway.py
             -> opencode serve --service (the Sandbox's shared OpenCode service)
@@ -38,10 +38,10 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
 - Validates signed Twilio webhooks.
 - Validates signed OpenAI incoming-session webhooks and short-lived SIP call
   correlation capabilities.
-- Registers callers through speakable Invite Codes stored in D1.
+- Resolves signed caller ID through rooted Vouches in D1. Unknown numbers get spoken instructions and hang up before provisioning.
 - Resolves, creates, starts, and reconciles durable Daytona Sandboxes, and
   dials the caller to the Voice Agent without waiting for the Sandbox to start.
-- Prewarms the Durable Object's Agent Connection as soon as a registered call
+- Prewarms the Durable Object's Agent Connection as soon as a active call
   arrives.
 - Accepts GPT-Live sessions with a bounded state snapshot and routes their
   sidebands to the Durable Object keyed by Sandbox assignment.
@@ -49,13 +49,7 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
 - Serves the read-only Diagnostics surface, the public landing page, and the
   Paired Browser page (`/pair`); consumes
   claimed Pairing Codes and routes browser sockets by credential identity.
-- Scores audio against Voice References through the `SPEAKER` Service Binding to
-  `dogwalk-speaker` (`speaker_worker/`), a stateless WASM speaker-embedding Worker
-  with no public routes. Only operator calibration routes use it so far.
-- Runs Voice Donations (`/voice/donation/*`): deterministic consent and rounds in
-  TwiML, each round's caller-only Media Stream received by the Worker itself and
-  written to the private R2 bucket `dogwalk-voice-research` (`RESEARCH_AUDIO`)
-  with no link to the caller. See `cf_worker/README.md`, Voice Donations.
+
 
 ### VoiceSession Durable Object
 
@@ -84,6 +78,10 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
 - Is a persistent Daytona v2 virtual machine: it pauses after idle time, keeping memory, and
   is never automatically deleted by Daytona.
 - Retains files and Agent-held session history across calls and restarts.
+- The VoiceSession alarm refreshes idle and run deadlines independently for a
+  live call or verified runnable Agent work, even after hangup. It reconnects
+  to a running assignment after eviction. Only a call starts a sleeping VM.
+  D1 records bounded protection against maintenance and inactivity reaping.
 
 The Agent Gateway is deliberately narrow glue: it keeps the Sandbox's shared
 OpenCode service running (starting `opencode serve --service` when none answers,
@@ -95,11 +93,11 @@ session semantics (`SANDBOX_AGENT_GATEWAY.md`).
 
 ## Persistence
 
-D1 stores phone Registration, Invite Codes, Sandbox Assignments, audit and call
+D1 stores Users, the Root Number, Vouches, Sandbox Assignments, audit and call
 activity, call handoffs, and unclaimed Pairing Code hashes. A provider
 ID is a cached hosting reference rather than durable identity. Confirmed provider
 deletion clears the stale assignment and permits replacement while retaining the
-phone Registration.
+User.
 
 The Durable Object stores the live session projection. OpenCode retains ACP
 Session history inside the durable Sandbox filesystem. These stores have
@@ -113,7 +111,7 @@ local credentials are documentation, not secrets. Secret values, private keys,
 capability tokens, signed links, and sensitive production payloads never belong
 in Git.
 
-Caller identity is the normalized registered phone number. The Diagnostics
+Caller identity is the normalized active phone number. The Diagnostics
 surface at `https://dogwalk.tools/admin` defaults to server-side redaction and
 currently uses interim HTTP Basic authentication. Cloudflare Access JWT support
 exists but is disabled until a path-scoped Access application is configured.

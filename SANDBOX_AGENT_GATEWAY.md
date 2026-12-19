@@ -164,15 +164,16 @@ response to that), so the build deletes it before the image is sealed.
 
 ### Inference
 
-OpenCode uses `openai/gpt-6.1-sol`, with `openai/gpt-6-luna` as its title model,
-through the built-in OpenAI provider. Sandboxes receive the
-Daytona project secret `DOGWALK_OPENAI_API_KEY`, allowlisted to `api.openai.com`; the
+OpenCode uses [`openai/gpt-6.1-terra`](https://developers.openai.com/api/docs/models/gpt-6.1-terra), with `openai/gpt-6-luna` as its title model,
+through the built-in OpenAI provider. Each Sandbox receives one Daytona secret:
+`DOGWALK_OPENAI_API_KEY` for the root or `DOGWALK_GUEST_OPENAI_API_KEY`
+for guests, allowlisted to `api.openai.com`; the
 gateway gives it to OpenCode as `OPENAI_API_KEY` (`agent_environment`). Daytona's
 egress proxy substitutes the real key into HTTPS request headers, so processes in
 the Sandbox, including an Agent with `sudo`, see only a `dtns_` placeholder.
-The Agent can still *use* the key against the allowlisted host, so the secret holds
-`dogwalk-sandbox-agents`, a key of its own in the OpenAI Dogwalk project, whose hard
-monthly limit bounds what it can spend (`cf_worker/README.md`, OpenAI Keys and Budget). Daytona already points
+The Agent can still *use* the key against the allowlisted host. Guests share
+the operator's inference project. Verify their separate restricted key before enabling
+them (`cf_worker/README.md`, OpenAI Keys and Budget). Daytona already points
 `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE` at its proxy CA, and OpenCode needed
 no TLS changes. Checked 2026-11-25 in a v2 Sandbox: the placeholder reaches OpenCode's
 environment under its usual name, and a request to `api.openai.com` carrying it is accepted.

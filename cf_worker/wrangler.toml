@@ -25,14 +25,13 @@ ACCESS_TEAM_DOMAIN = ""
 ACCESS_AUD = ""
 OPENAI_PROJECT_ID = "proj_jignpSyHyE5k18M1EGYS9Ijx"
 OPENAI_LIVE_MODEL = "gpt-live-1.2"
-ORCHESTRATOR_MODEL = "gpt-6.1-sol"
+ORCHESTRATOR_MODEL = "gpt-6.3-astra"
 ORCHESTRATOR_REASONING_EFFORT = "low"
-# Mirrors the hard monthly limit on the OpenAI Dogwalk project (issue #57): the spend ledger
-# measures against it, and the Opening mentions it past 75%. Change both together.
+# Advisory threshold only. No software spending limit.
 DOGWALK_MONTHLY_BUDGET_USD = "80"
 PUBLIC_ORIGIN = "https://dogwalk.tools"
 # The Daytona image (build_sandbox_image.py) Sandboxes boot from, and the region holding it.
-DAYTONA_IMAGE = "dogwalk-agent-20261125-v1"
+DAYTONA_IMAGE = "dogwalk-agent-20261218-v2"
 DAYTONA_REGION = "us-east-ash-1"
 # The Daytona project secret Sandboxes get, which is also their variable's name; it holds the
 # OpenAI key dogwalk-sandbox-agents in the Dogwalk project. The image aliases it to OPENAI_API_KEY.
@@ -43,21 +42,8 @@ DEPLOYMENT_ENVIRONMENT = "production"
 # Voice Call for this many days. Anything but "delete" is a dry run that audits candidates only.
 SANDBOX_REAP_AGE_DAYS = "30"
 SANDBOX_REAP_MODE = "delete"
-# User reaping (README: User Reaping): the same daily pass takes a User out of service after
-# this many days without a Voice Call, then wipes their Voice Session and call text. Anything
-# but "reap" is a dry run that audits candidates only.
-USER_REAP_AGE_DAYS = "365"
-USER_REAP_MODE = "dry-run"
-# Hours before a number that registered a User can register another (README: Registration
-# cooldown). "0" turns it off.
-REGISTRATION_COOLDOWN_HOURS = "24"
-# Roaming admission (README: Identity Check): "on" admits a caller who names a Handle and passes
-# its three Identity Challenges. Anything else keeps Roaming in shadow mode, admitting nobody.
-ROAMING_ADMISSION = "on"
-
-# The Home check's name path (README: Identity Check): a Home call within this many hours of the
-# User's last Voice Call, from any phone, asks for their Handle instead of a sentence. "0" turns it off.
-HOME_NAME_WINDOW_HOURS = "24"
+# Deployment requires both secrets in Daytona. No enrollment limit.
+GUEST_AGENT_SECRET = "DOGWALK_GUEST_OPENAI_API_KEY"
 
 # Worker Version ID, stamped on observations as OTel service.version.
 [version_metadata]
@@ -69,17 +55,6 @@ binding = "CF_VERSION_METADATA"
 binding = "DB"
 database_name = "dogwalk"
 database_id = "f04230d7-172f-4a89-9556-2d3d62e8bf1a"
-
-# Speaker verification Worker (speaker_worker/), reachable only through this RPC binding.
-[[services]]
-binding = "SPEAKER"
-service = "dogwalk-speaker"
-entrypoint = "SpeakerVerifier"
-
-# Voice Donations: raw donated audio, private, unlinked to callers (src/voice_donation.ts).
-[[r2_buckets]]
-binding = "RESEARCH_AUDIO"
-bucket_name = "dogwalk-voice-research"
 
 [[durable_objects.bindings]]
 name = "VOICE_SESSIONS"
