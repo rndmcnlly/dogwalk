@@ -217,9 +217,8 @@ class SessionManager:
         return {"alias": alias, "turn": turn.number, "state": "in_progress",
                 "note": "Started, not completed. A harness event arrives when it stops."}
 
-    async def steer_prompt_turn(self, alias: str, guidance: str, when: str) -> dict:
-        if when not in ("next_step", "now"):
-            return {"error": "when must be next_step or now"}
+    async def steer_prompt_turn(self, alias: str, guidance: str) -> dict:
+        when = "now"
         session = self._get(alias)
         if not session.running:
             return {"error": f"{alias} has no running Prompt Turn to steer; use begin_prompt_turn to give it new work"}
@@ -236,11 +235,13 @@ class SessionManager:
                 self.steers.remove(steer)
             raise
         steer["inbox_id"] = steer["inbox_id"] or admitted.get("data", {}).get("id")
-        delivery = ("the step under way was interrupted; the Agent resumes with this at once" if when == "now"
-                    else "the Agent reads this when the step under way ends")
-        if ended:
-            delivery = "the Agent had just finished its last step, so it started on this at once"
-        elif when == "now":
+        delivery = "Guidance admitted; delivery unconfirmed. Do not resend."
+        try:
+            pending = [] if ended else (await self.agent.request("GET", f"{self._path(session)}/inbox"))["data"]
+        except Exception:
+            pending = []
+        if steer in self.steers and not session.execution_ended and any(i["id"] == steer["inbox_id"] for i in pending):
+            delivery = "Interrupt requested with resume."
             withdrawn = self._withdraw_permissions(session)   # the interrupt ends them too
             try:
                 result = await self.agent.request("POST", f"{self._path(session)}/interrupt?resume=true")
@@ -581,9 +582,7 @@ mention voice, phones, or this orchestration; the Agent should see an ordinary c
 inspection. Outcome `completed` means the Agent stopped normally, not that the work is correct; \
 say what was verified versus merely claimed.
 - To correct or add to a running turn, steer it with steer_prompt_turn rather than cancelling and \
-beginning again, which throws away the work under way. Choose when: next_step for additions and \
-corrections that can wait for the step under way, now when the User wants it to stop what it is \
-doing and do something else. Steering goes to the Agent, so write the guidance as you would a \
+beginning again. Steering requests an immediate Redirect. Write the guidance as you would a \
 prompt. Cancelling discards steering the Agent has not yet read. turn_started_by_steer means your \
 steering reached the session just after its turn stopped: the Agent began a new turn with it.
 - Cancelling a Prompt Turn is not closing a session or deleting history.
@@ -612,9 +611,8 @@ TOOLS = [
     fn("create_managed_session", "Create a new Managed Session; returns its alias.", {}, []),
     fn("begin_prompt_turn", "Send an engineering prompt to a Managed Session whose turn is not running. Returns immediately. To correct or add to work already running, use steer_prompt_turn.", {"alias": S, "prompt": S}, ["alias", "prompt"]),
     fn("steer_prompt_turn", "Correct or add to a session's running Prompt Turn without cancelling it: the work so far is kept, no new turn starts, and the turn's end still arrives as one event.",
-       {"alias": S, "guidance": {"type": "string", "description": "The complete correction or addition, written for the Agent the way a coworker would say it"},
-        "when": {"type": "string", "enum": ["next_step", "now"], "description": "next_step: the Agent finishes the step under way, then reads this; for additions and corrections that can wait a moment. now: interrupts the step under way, and the Agent resumes at once with this; for \"stop, do this instead\"."}},
-       ["alias", "guidance", "when"]),
+       {"alias": S, "guidance": {"type": "string", "description": "The complete correction or addition. Requests an immediate Redirect."}},
+       ["alias", "guidance"]),
     fn("inspect_managed_session", "Read current projected state of one session.", {"alias": S}, ["alias"]),
     fn("list_managed_sessions", "List known Managed Sessions.", {}, []),
     fn("cancel_prompt_turn", "Stop the current Prompt Turn; the session stays available.", {"alias": S}, ["alias"]),

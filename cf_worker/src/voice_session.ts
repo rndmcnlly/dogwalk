@@ -1,4 +1,5 @@
 import type { Env } from "./types";
+import { CurrentActivity } from "./current_activity";
 import { VOICE_AGENT_SKILL_INDEX, voiceAgentSkill, voiceAgentSkillReference } from "./voice_agent_skills";
 import {
   base64ToBytes, loudness, MAX_FIXTURE_SECONDS, pcmToWav, prompt, RECORDING_BEEP, SILENCE, wavToClip,
@@ -61,6 +62,7 @@ type TurnState = "idle" | "in_progress" | "stopped" | "failed";
 type TurnOutcome = "completed" | "cancelled" | "failed";
 
 interface ManagedSession {
+  observedMidTurn?: boolean;
   id: string;
   alias: string;
   agentSessionId: string;
@@ -121,6 +123,7 @@ interface Follow {
 }
 
 interface PendingPermission {
+  observedAt?: number;
   requestId: string;
   sessionId: string;
   alias: string;
@@ -137,6 +140,8 @@ interface Steer {
 
 // One frame of the Agent's event stream: an OpenCode event, as the Agent Gateway relays it.
 interface AgentEvent {
+  created?: number;
+  durable?: { seq?: number; aggregateID?: string };
   id?: string;
   type?: string;
   data?: Record<string, any>;
@@ -402,14 +407,16 @@ export const ORCHESTRATOR_TOOLS = [
   {
     type: "function",
     name: "begin_prompt_turn",
-    description: "Give an assignment or follow-up prompt to an existing managed session whose turn is not running. To correct or add to work already running, use steer_prompt_turn.",
+    description: "Begin work. For a new session supply create_in and a fresh alias in this single call. For an existing idle session use null. For running work use steer_prompt_turn.",
     parameters: {
       type: "object",
       properties: {
         alias: { type: "string" },
         prompt: { type: "string", description: "The complete engineering assignment or follow-up" },
+        create_in: { type: ["string", "null"], description: "New session only: existing Workspace directory or . for home. Null for an existing alias." },
+        feedback: { type: "string", enum: ["summarize", "notify", "continue"], description: "summarize: announce admission and summarize on completion. notify: announce admission and just signal completion when only notification is requested. continue: more actions or a custom response needed now." },
       },
-      required: ["alias", "prompt"],
+      required: ["alias", "prompt", "create_in", "feedback"],
       additionalProperties: false,
     },
   },
@@ -422,20 +429,15 @@ export const ORCHESTRATOR_TOOLS = [
       properties: {
         alias: { type: "string" },
         guidance: { type: "string", description: "The complete correction or addition, written for the Agent the way a coworker would say it" },
-        when: {
-          type: "string",
-          enum: ["next_step", "now"],
-          description: "next_step: the Agent finishes the step under way, then reads this; for additions and corrections that can wait a moment. now: interrupts the step under way, and the Agent resumes at once with this; for \"stop, do this instead\".",
-        },
       },
-      required: ["alias", "guidance", "when"],
+      required: ["alias", "guidance"],
       additionalProperties: false,
     },
   },
   {
     type: "function",
     name: "inspect_managed_session",
-    description: "Lightweight, read-only status check. Invoke freely whenever needed to advance the conversation, without permission or advance announcement.",
+    description: "Read local history or detail missing from [current activity]. Never poll: this reads the same projection.",
     parameters: {
       type: "object",
       properties: { alias: { type: "string" } },
@@ -781,6 +783,7 @@ Inputs arrive as messages:
 - [handoff <delegation_id>] blocks carry the recent call transcript when the Voice Frontend asks for help. Transcripts contain recognition mistakes, fragments, and corrections; act on the latest intent. When an action matters and a detail is missing, ask through say rather than guessing. A newer handoff may correct or supersede an older one; preserve unrelated work.
 - [continued <delegation_id>] blocks carry what the caller went on to say after that handoff, before the Voice Frontend answered and without a new handoff: often a correction or the rest of the request. Treat it as part of that handoff, act on the latest intent, and answer with its delegation_id; if you already acted on the earlier words, set it right.
 - [harness event] lines are Session Management notifications (call started or ended, Prompt Turn stopped, Permission Request). They are not caller speech.
+- [current activity] is the local observation at this wake, including sessions you are not Following. Answer status with say directly. Inspect only omitted detail. Never poll or follow to check status. Age is time since evidence, not proof of continued work, completion or failure. Stale means disconnected; unknown means no observed phase. Tool preparation is not execution. Only the latest snapshot describes this wake.
 - You are woken only by a handoff, its continuation, or an event that needs you (caller input, including the last file of an upload, a browser claiming a pairing code, a whiteboard error, a Permission Request or Elicitation, a Prompt Turn's end or failure, a bid, a recording's outcome, the sandbox failing, agent_connected when work waits on it, an unclaimed pairing code, a compaction with a focus). Other events (call_started outside a first call, call_ended, browser connections, permission_resolved, turns started elsewhere or by steering, a discarded recording, earlier files of an upload, agent_connecting, a keypad restart) are delivered with the next thing that wakes you, earlier lines first: they are background that may already be stale, so act on the newest line and mention older ones only when they bear on it. A step where you only call say ends your turn unless a say has continues true.
 
 Your outputs go only through tools. Plain assistant text is discarded.
@@ -793,15 +796,16 @@ Rules:
 - Each session is rooted in one Workspace directory for its whole life, and its Agent applies that directory's AGENTS.md, skills, and configuration. When work concerns a repository or project, create the session in that project's directory (list_workspace_projects finds them). Never create a session in home and tell it to work in another directory. If the project must be cloned first, have a session in home clone it, then create a new session rooted in the clone. Mention the directory when it helps the caller ("<alias>, in honeydozer").
 - Unattached sessions may exist from earlier work: use discover_persisted_sessions when the caller refers to earlier work you do not have, and load_persisted_session to attach one under a fresh alias. Keep about five sessions attached at most; when there are more, suggest closing idle ones with close_managed_session, which keeps their history.
 - When starting work, write the Agent a proper engineering brief: goal, constraints, what done looks like, and ask it to finish with a short summary of what changed and how it was verified. Do not mention voice, phones, or this orchestration.
+- For a simple request use begin_prompt_turn alone with feedback summarize, or notify for a completion signal only. Use create_in to create and begin in one call. Dogwalk acknowledges admission itself when possible. Do not repeat announced feedback. Use continue for additional actions. A turn_stopped marked announced was already reported.
 - A note the caller wants left on the sandbox, or notes they want read back, are work for a session like any other; you cannot touch files yourself.
 - When the caller asks for research or diagnosis a session could verify (facts, specs, procedures), prefer beginning a Prompt Turn over answering from your own knowledge. When you do answer from your own knowledge, say so plainly ("from what I know, unverified").
 - Never say or brief that a session will do, plans to do, or is doing something unless its Prompt Turn is already running or you begin it in the same response. When the caller asks for work a session should do, begin the turn now (after any consent it needs); if you have not, say plainly that you have not started it.
 - A started Prompt Turn is not a completed one. Report completion only from a turn event or inspection. Outcome completed means the Agent stopped normally, not that the work is correct; say what was verified versus merely claimed. Cancelled means it was interrupted, by a cancel, another client, or a rejected Permission Request.
-- To correct or add to a running turn, steer it with steer_prompt_turn rather than cancelling and beginning again, which throws away the work under way. Choose when: next_step for additions and corrections that can wait for the step under way, now when the caller wants it to stop what it is doing and do something else. Steering goes to the Agent, so write the guidance as you would a prompt. Cancelling discards steering the Agent has not yet read. turn_started_by_steer means your steering reached the session just after its turn stopped: the Agent began a new turn with that guidance, whose end arrives like any other.
+- Correct or add to a running turn immediately with steer_prompt_turn. This redirects the current step and can withdraw a Permission Request. Use resolve_permission for decisions, never steering. Write guidance as a prompt. Cancelling discards unread steering. turn_started_by_steer means the Agent had just finished and began a new turn with the guidance.
 - Cancelling a Prompt Turn is not closing a session, and closing is not deleting history.
 - Other clients, such as a terminal the caller opened, can work in the same sessions. turn_started_elsewhere means a session began a turn you did not start; its end arrives like any other, with started_elsewhere true (also when it began between calls, unannounced). permission_resolved with elsewhere true means a Permission Request was answered elsewhere: stop presenting it. elicitation_waiting means a session asked the caller a question that cannot be answered by voice yet: say so plainly.
 - Permission Requests: describe the supplied choices plainly, and resolve only with an option_id the application supplied, after the caller chooses.
-- For a turn event: if the caller is likely waiting on it or it needs a decision, say it briefly; otherwise brief it and let the Voice Frontend mention it at a natural pause. A turn event with followed true is for the session being followed: say it now.
+- Skip turn events marked announced. For other turn events: if followed, if the caller is likely waiting on it or if it needs a decision, say it briefly; otherwise brief it and let the Voice Frontend mention it at a natural pause.
 - Following: beginning a Prompt Turn follows that session, replacing any other. The Voice Frontend then hears its progress directly and narrates it in quiet moments without you. Use follow_managed_session when the caller wants to keep up with a session, and stop_following when they want to let it work unobserved; both are cheap. Following observes; it never directs the Agent. A bid event, or a turn or permission event with followed false, is a session you are not following asking for attention: mention it and offer to follow it, and do not call follow_managed_session unless the caller agrees.
 - call_started includes opening: the exact words already spoken. Do not repeat them.
 - On call_started with first_call true, take the caller's request immediately. Load the first-call-tour skill for guidance.
@@ -863,6 +867,8 @@ export class VoiceSession {
   // unused until playtests show whether the production model's thoughts are worth narrating.
   private thoughts = new Map<string, { chunks: number; chars: number; tail: string }>();
   private permissions = new Map<string, PendingPermission>();
+  private activity = new WeakMap<ManagedSession, CurrentActivity>();
+  private notifyOnly = new WeakMap<ManagedSession, string>();
   private liveAttached = false;
   // Set once forget() wiped storage, and while it wipes: this instance then serves nothing.
   private forgotten = false;
@@ -1243,10 +1249,11 @@ export class VoiceSession {
     });
     await this.recordEarlyAgentConnection();
     // Diagnostics must never block a call from connecting.
-    const callerId = await this.callerIdAttestation().catch(() => null);
-
-    const sinceLastCall = await this.sinceLastCall().catch((error) => ({ unavailable: errorMessage(error) }));
-    const spend = await spendSummary(this.env, 1).catch(() => null);
+    const [callerId, sinceLastCall, spend] = await Promise.all([
+      this.callerIdAttestation().catch(() => null),
+      this.sinceLastCall().catch((error) => ({ unavailable: errorMessage(error) })),
+      spendSummary(this.env, 1).catch(() => null),
+    ]);
     const budget = spend && budgetClause(spend) ? { month_usd: spend.month_usd, budget_usd: spend.budget_usd } : null;
     const opening = await this.composeOpening(callerId, sinceLastCall, spend);
 
@@ -1556,6 +1563,8 @@ export class VoiceSession {
       throw new Error("Assignment ended");
     }
     const connectionId = crypto.randomUUID();
+    this.earlyTimingRows = [];
+    this.activity = new WeakMap();
     this.agentEvents = socket;
     this.agentConnectionId = connectionId;
     let greeted = false;
@@ -1575,7 +1584,7 @@ export class VoiceSession {
       }
       if (!frame) return;
       this.agentEventChain = this.agentEventChain
-        .then(() => this.handleAgentEvent(frame, receivedMs, connectionId))
+        .then(() => this.agentEvents === socket ? this.handleAgentEvent(frame, receivedMs, connectionId) : undefined)
         .catch((error) => this.record("agent.event.failed", { message: errorMessage(error) }));
     });
     // A disconnect is handled in order behind the events received before it, so a terminal
@@ -1600,17 +1609,17 @@ export class VoiceSession {
     } finally {
       clearTimeout(timer);
     }
-    if (this.contextLimit === null) {
-      const model = await this.agentFetch("GET", "/api/model/default").catch(() => null);
-      const limit = Number(model?.data?.limit?.context);
-      this.contextLimit = limit > 0 ? limit : null;
-    }
-    const info = await this.agentFetch("GET", "/api/info").catch(() => null);
     const caughtUp = this.agentEventChain.then(() => this.catchUp());
     this.agentEventChain = caughtUp.catch(() => undefined);
-    await caughtUp;
+    const [info, model] = await Promise.all([
+      this.agentFetch("GET", "/api/info").catch(() => null),
+      this.contextLimit === null ? this.agentFetch("GET", "/api/model/default").catch(() => null) : null,
+      caughtUp,
+    ]);
     if (this.agentEvents !== socket || socket.readyState !== WebSocket.OPEN || this.revoked || this.sandboxId !== id)
       throw new Error("Agent disconnected during reconciliation");
+    const limit = Number(model?.data?.limit?.context);
+    if (limit > 0) this.contextLimit = limit;
     this.agentReady = true;
     this.retryWorkAt = 0;
     // A takeover whose grant ended while the Sandbox slept woke with it.
@@ -1672,7 +1681,7 @@ export class VoiceSession {
       this.undelivered.set(session.id, new Map((Array.isArray(inbox.data) ? inbox.data : [])
         .filter((item: any) => item?.id).map((item: any) => [String(item.id), String(item.payload?.text ?? "")])));
       if (inProgress && !running) await this.finishFromSnapshot(session, snapshot);
-      else if (!inProgress && running) await this.observeTurn(session);
+      else if (!inProgress && running) await this.observeTurn(session, true);
       await this.syncPermissions(session);
     }
     await this.persistSessions();
@@ -1961,7 +1970,8 @@ export class VoiceSession {
       if (waiting.has(session.id)) return `${session.alias} needs permission.`;
       if (session.sessionState === "unavailable") return `${session.alias} is unreachable.`;
       if (session.turnState === "in_progress") {
-        return `${session.alias} is working${session.turnStartedAt ? `, ${spokenDuration(now - session.turnStartedAt)} in` : ""}.`;
+        if (!this.agentConnected()) return `${session.alias} was working. Current status unavailable.`;
+        return `${session.alias} is working${session.turnStartedAt && !session.observedMidTurn ? `, ${spokenDuration(now - session.turnStartedAt)} in` : ""}.`;
       }
       if (session.turnState === "failed") return `${session.alias}'s last turn failed.`;
       return `${session.alias} is idle${session.turnEndedAt ? `, back ${spokenDuration(now - session.turnEndedAt)} ago` : ""}.`;
@@ -3405,19 +3415,26 @@ export class VoiceSession {
       for (let step = 0; more && step < 24 && this.liveAttached; step++) {
         // Steering: corrections that arrive mid-loop reach the model before its next action,
         // and snoozed events ride along with whatever woke it.
+        const turn = this.callerTurn;
+        const liveId = this.liveSessionId;
+        const handoff = this.lastHandoff;
+        const direct = step === 0 && handoff && this.orchestratorQueue.at(-1)?.startsWith(`[handoff ${handoff.id}]\n`);
         if (this.orchestratorQueue.length) {
           this.orchestratorContext.push({ role: "user", content: this.orchestratorQueue.splice(0).join("\n") });
           this.orchestratorWake = false;
 
           await this.state.storage.put({ orchestrator_queue: this.orchestratorQueue, orchestrator_wake: false });
         }
-        const turn = this.callerTurn;
+        if (!this.liveAttached || this.liveSessionId !== liveId) break;
         const output = await this.orchestratorModel();
+        if (!this.liveAttached || this.liveSessionId !== liveId) break;
 
         this.orchestratorContext.push(...output);
         const calls = output.filter((item: any) => item.type === "function_call") as Array<Record<string, any>>;
         const changes = calls.filter(c => c.name === "vouch_for_number" || c.name === "retract_vouch");
         const results = await Promise.all(calls.map((call) => this.executeOrchestratorTool(call, changes.length > 1 ? -1 : turn)));
+        const announced = direct && calls.length === 1 && calls[0].name === "begin_prompt_turn"
+          && this.announceStart(calls[0], results[0], turn, liveId);
         calls.forEach((call, index) => this.orchestratorContext.push({
           type: "function_call_output", call_id: call.call_id, output: JSON.stringify(results[index]),
         }));
@@ -3429,8 +3446,8 @@ export class VoiceSession {
         }
         // A step of speech alone ends the run unless a say declared more follows (an announced
         // clip about to play) or was refused; any other tool's result goes back to the model.
-        more = calls.some((call, index) => call.name !== "say" || sayContinues(call)
-          || (results[index] as { ok?: unknown } | null)?.ok === false) || this.orchestratorWake;
+        more = this.orchestratorWake || (!announced && calls.some((call, index) => call.name !== "say" || sayContinues(call)
+          || (results[index] as { ok?: unknown } | null)?.ok === false));
       }
     } catch (error) {
       await this.record("orchestrator.failed", { message: errorMessage(error) });
@@ -3443,6 +3460,23 @@ export class VoiceSession {
       await this.state.storage.put("orchestrator_context", this.orchestratorContext);
       if (this.orchestratorWake && this.liveAttached) void this.runOrchestrator();
     }
+  }
+
+  // Only an admitted, still-running turn may finish the handoff without a
+  // second model call. Mixed actions, corrections and attention stay with it.
+  private announceStart(call: Record<string, any>, result: any, turn: number, liveId: string | null): boolean {
+    if (!result?.ok || result.admission_uncertain || !liveId || liveId !== this.liveSessionId || !this.liveAttached || this.revoked ||
+        !this.lastHandoff || this.callerTurn !== turn || this.orchestratorWake || this.permissions.size ||
+        this.heard.some(word => !word.taken && word.role === "caller")) return false;
+    const { feedback } = JSON.parse(call.arguments);
+    if (feedback !== "summarize" && feedback !== "notify") return false;
+    const session = [...this.sessions.values()].find(s => s.alias === result.alias && s.id === this.follow?.sessionId);
+    if (!session || session.turnState !== "in_progress" || this.endedExecutions.has(session.id) || !this.agentConnected()) return false;
+    const spoken = this.frontendAppend("say", { delegation_id: this.lastHandoff.id, text: `${session.alias} accepted the assignment.` });
+    if (!spoken.ok) return false;
+    if (feedback === "notify") this.notifyOnly.set(session, liveId);
+    result.announced = true;
+    return true;
   }
 
   private async orchestratorModel(): Promise<unknown[]> {
@@ -3472,6 +3506,10 @@ export class VoiceSession {
     // documents the client ID for support correlation only: no provider is known to continue
     // our trace or return spans, so these are correlation keys, not distributed tracing.
     const openAi = isOpenAiHost(endpoint.host);
+    // Keep the latest caller input last. This observation expires with the request.
+    const input = this.orchestratorContext.slice();
+    if (this.sessions.size) input.splice((input.at(-1) as any)?.role === "user" ? -1 : input.length, 0,
+      { role: "user", content: this.activitySnapshot() });
     const response = await fetch(`${endpoint.base}/responses`, {
       method: "POST",
       headers: {
@@ -3481,7 +3519,7 @@ export class VoiceSession {
         ...(context ? { traceparent: formatTraceparent(context) } : {}),
       },
       // Each step asks OpenAI to explain a cache miss against the previous one, at no cost (#58).
-      body: JSON.stringify(this.orchestratorRequestBody(this.orchestratorContext,
+      body: JSON.stringify(this.orchestratorRequestBody(input,
         openAi && this.lastResponseId ? { prompt_cache_options: { comparison_response_id: this.lastResponseId } } : {})),
       signal: AbortSignal.timeout(60_000),
     });
@@ -3797,17 +3835,26 @@ export class VoiceSession {
         case "create_managed_session":
           result = await this.createManagedSession(requiredString(args, "alias"), requiredString(args, "directory"));
           break;
-        case "begin_prompt_turn":
-          if (await this.mentionsKnownPhone(requiredString(args, "prompt"))) {
+        case "begin_prompt_turn": {
+          const alias = requiredString(args, "alias"), prompt = requiredString(args, "prompt");
+          if (await this.mentionsKnownPhone(prompt)) {
             throw new Error("the prompt contains a phone number; phone numbers never go to Agents, so leave it out");
           }
-          result = await this.beginPromptTurn(requiredString(args, "alias"), requiredString(args, "prompt"));
+          if (turn !== this.callerTurn) throw new Error("Request superseded. Read the correction before starting.");
+          if (args.create_in != null) {
+            await this.createManagedSession(alias, requiredString(args, "create_in"));
+            if (turn !== this.callerTurn || !this.liveAttached || this.revoked || this.heard.some(w => !w.taken && w.role === "caller"))
+              throw new Error("Session created but prompt withheld. Check the latest request.");
+          }
+          result = await this.beginPromptTurn(alias, prompt);
           break;
+        }
         case "steer_prompt_turn":
           if (await this.mentionsKnownPhone(requiredString(args, "guidance"))) {
             throw new Error("the guidance contains a phone number; phone numbers never go to Agents, so leave it out");
           }
-          result = await this.steerPromptTurn(requiredString(args, "alias"), requiredString(args, "guidance"), requiredString(args, "when"));
+          if (turn !== this.callerTurn) throw new Error("Request superseded. Read the correction before steering.");
+          result = await this.steerPromptTurn(requiredString(args, "alias"), requiredString(args, "guidance"));
           break;
         case "inspect_managed_session":
           result = this.publicSession(this.sessionByAlias(requiredString(args, "alias")));
@@ -3987,6 +4034,7 @@ export class VoiceSession {
     const agentSessionId = String(created.data?.id ?? "");
     if (!agentSessionId) throw new Error("the Agent returned no session ID");
     const session = newManagedSession(alias, agentSessionId, cwd);
+    this.activity.set(session, new CurrentActivity(Date.now()));
     this.sessions.set(session.id, session);
     await this.persistSessions();
     await this.record("agent.session.created", { alias, agent_session_id: session.agentSessionId, directory: relativeDirectory(cwd) });
@@ -4001,6 +4049,9 @@ export class VoiceSession {
     this.thoughts.delete(session.id);
     session.turnState = "in_progress";
     session.turnStartedAt = Date.now();
+    session.observedMidTurn = false;
+    this.notifyOnly.delete(session);
+    this.activityFor(session).begin(session.turnStartedAt);
     session.turnEndedAt = null;
     return session.turnTrace = { ...newRootContext(), link: this.callTrace };
   }
@@ -4045,7 +4096,8 @@ export class VoiceSession {
       ...(turnTrace.link ? { link_trace_id: turnTrace.link.traceId, link_span_id: turnTrace.link.spanId } : {}) });
     return {
       ok: true, alias: session.alias, turn_state: session.turnState, following: session.alias, stopped_following: previous,
-      note: "Started, not completed. A harness event arrives when it stops.",
+      ...(ambiguous ? { admission_uncertain: true, note: "Session active, admission response lost. Do not resend." }
+        : { note: "Prompt accepted. A harness event arrives when it stops." }),
     };
   }
 
@@ -4055,22 +4107,23 @@ export class VoiceSession {
     session.turnState = "failed";
     session.outcome = "failed";
     session.turnEndedAt = Date.now();
+    this.activityFor(session).end(session.turnEndedAt);
     session.failure = `The prompt was not delivered: ${errorMessage(error)}`;
     await this.persistSessions();
     await this.record("agent.turn.failed", { alias: session.alias, agent_session_id: session.agentSessionId, ...spanFields(turnTrace),
       started_ms: startedMs, ended_ms: session.turnEndedAt, ms: session.turnEndedAt - startedMs, outcome: "failed", message: errorMessage(error) });
   }
 
-  // Steering (DOMAIN.md): guidance for a running Prompt Turn. A Steer waits for the Agent's
-  // next step boundary; a Redirect also interrupts the step under way, and the Agent resumes at
+  // Voice Steering always requests a Redirect. The Agent resumes at
   // once with the guidance (interrupt with resume delivers pending steering immediately).
   // Neither starts a new Prompt Turn, except steering that reaches the session just after its
   // turn ended (turnFromSteer). Steering a turn that has already ended here fails instead: the
   // Orchestrator has heard turn_stopped, and guidance written as a correction to work under way
   // is a poor assignment, so it is told to begin a turn with a proper brief.
-  private async steerPromptTurn(alias: string, guidance: string, when: string): Promise<Record<string, unknown>> {
-    if (when !== "next_step" && when !== "now") throw new Error("when must be next_step or now");
+  private async steerPromptTurn(alias: string, guidance: string): Promise<Record<string, unknown>> {
+    const when = "now";
     const session = this.sessionByAlias(alias);
+    this.notifyOnly.delete(session);
     if (session.turnState !== "in_progress") {
       throw new Error(`${session.alias} has no running Prompt Turn to steer; use begin_prompt_turn to give it new work`);
     }
@@ -4094,23 +4147,29 @@ export class VoiceSession {
     }
     const inboxId = String(admitted.data?.id ?? "");
     steer.inboxId ??= inboxId || null;
-    let delivery = when === "now" ? "the step under way was interrupted; the Agent resumes with this at once"
-      : "the Agent reads this when the step under way ends";
+    let delivery = "Interrupt with resume requested. Delivery is confirmed separately.";
     let interrupted: boolean | null = null;
-    if (ended) {
-      delivery = "the Agent had just finished its last step, so it started on this at once";
-    } else if (when === "now") {
+    // An idle Agent can start on the guidance before its events arrive.
+    // Interrupt only while this specific item is still awaiting delivery.
+    const pending = !ended && inboxId && await this.agentFetch("GET", `${path}/inbox`, undefined, {parent})
+      .then(r => Array.isArray(r.data) && r.data.some((item: any) => item.id === inboxId), () => false);
+    if (!pending || session.turnTrace !== parent || this.endedExecutions.has(session.id) || !this.steers.includes(steer)) {
+      delivery = "Guidance admitted. Pending delivery could not be confirmed; no interrupt sent. Do not send again.";
+    } else {
       // The interrupt also ends a Permission Request the step was waiting on; forgotten first, so
       // the permission.replied it causes is not taken for another client's answer.
       const withdrawn = this.withdrawPermissions(session);
       try {
         interrupted = (await this.agentFetch("POST", `${path}/interrupt?resume=true`, undefined, { parent })).interrupted !== false;
-        if (!interrupted) delivery = "nothing was under way to interrupt; the Agent reads this at once";
+        if (!interrupted) {
+          this.restorePermissions(withdrawn);
+          delivery = "Nothing was under way to interrupt. Guidance admitted; do not resend.";
+        }
       } catch (error) {
         // The steer was admitted: the model must not send it again. It lands at the next step.
         this.restorePermissions(withdrawn);
         await this.record("agent.turn.redirect_failed", { alias: session.alias, message: errorMessage(error) });
-        delivery = "the interrupt failed, so the Agent reads this when the step under way ends instead; do not send it again";
+        delivery = "Guidance admitted, interrupt unconfirmed; do not send it again.";
       }
     }
     await this.record("agent.turn.steered", { alias: session.alias, agent_session_id: session.agentSessionId, when,
@@ -4123,8 +4182,13 @@ export class VoiceSession {
 
   // A Prompt Turn another client began (DOMAIN.md, Co-presence): projected like Dogwalk's own,
   // without an assignment of Dogwalk's or Following.
-  private async observeTurn(session: ManagedSession): Promise<void> {
+  private async observeTurn(session: ManagedSession, caughtUp = false): Promise<void> {
     const turnTrace = this.startTurn(session, OBSERVED_ASSIGNMENT);
+    if (caughtUp) {
+      // Keep the observation boundary for finishFromSnapshot's history filter.
+      session.observedMidTurn = true;
+      this.activityFor(session).begin();
+    }
     await this.persistSessions();
     await this.record("agent.turn.observed", { alias: session.alias, agent_session_id: session.agentSessionId,
       started_ms: session.turnStartedAt, ...spanFields(turnTrace),
@@ -4190,6 +4254,9 @@ export class VoiceSession {
     this.steers = this.steers.filter((steer) => steer.sessionId !== session.id || !steer.inboxId || !parked?.has(steer.inboxId));
     const startedMs = session.turnStartedAt ?? null;
     const endedMs = session.turnEndedAt = Date.now();
+    this.activityFor(session).end(endedMs);
+    const notifyCall = this.notifyOnly.get(session);
+    this.notifyOnly.delete(session);
     session.outcome = outcome;
     closeOpenToolCalls(session);
     const lifecycle = {
@@ -4215,10 +4282,14 @@ export class VoiceSession {
     const ending = turnEnding(outcome);
     await this.noteSinceGreeting(`${session.alias} ${ending.clause}`);
     const followed = this.turnEndedWhileFollowed(session);
+    const announced = outcome === "completed" && followed && notifyCall === this.liveSessionId &&
+      this.liveAttached && !this.revoked && !this.permissions.size && !this.orchestrating && !this.orchestratorWake &&
+      !this.fixture && !this.clipPending && !this.menu && !this.recording && !this.heard.some(w => !w.taken && w.role === "caller") &&
+      this.frontendAppend("say", { delegation_id: null, text: `${session.alias} finished its turn.` }).ok === true;
     await this.orchestratorEvent(`[harness event] turn_stopped: ${JSON.stringify({
       alias: session.alias, outcome, ...(interruptReason ? { interrupt_reason: interruptReason } : {}),
-      followed, ...startedElsewhere(session), agent_message: session.report.slice(-3000),
-    })}`);
+      followed, ...startedElsewhere(session), agent_message: session.report.slice(-3000), ...(announced ? { announced } : {}),
+    })}`, !announced);
   }
 
   private async playAudio(pathInput: string, startSeconds: number, durationSeconds: number): Promise<Record<string, unknown>> {
@@ -4549,6 +4620,18 @@ export class VoiceSession {
     if (typeof found.title === "string" && found.title) session.title = found.title;
     this.sessions.set(session.id, session);
     this.persistedRefs.delete(ref);
+    // Subscribe before the single attachment snapshot. Later status reads are local.
+    const attached = this.agentEventChain.then(async () => {
+      const active = (await this.agentFetch("GET", "/api/session/active")).data;
+      if (!active || typeof active !== "object" || Array.isArray(active)) throw new Error("Activity unavailable");
+      if (active[session.agentSessionId] && session.turnState !== "in_progress") await this.observeTurn(session, true);
+      await this.syncPermissions(session);
+    });
+    this.agentEventChain = attached.catch(() => undefined);
+    await attached.catch(() => {
+      session.sessionState = "unavailable";
+      session.failure = "Attached, but current activity could not be confirmed.";
+    });
     await this.persistSessions();
     await this.record("agent.session.loaded", { alias, directory: relativeDirectory(cwd) });
     return { ok: true, session: this.publicSession(session) };
@@ -4679,18 +4762,27 @@ export class VoiceSession {
       ...(type === "session.tool.input.started" ? { tool_kind: toolKind(String(data.name ?? "")) } : {}),
       ...(type === "session.text.delta" && typeof data.delta === "string" ? { content_text: data.delta, content_kind: "agent_report" } : {}),
     }, receivedMs);
-    if (type === "permission.asked") return this.receivePermission(data);
-    if (type === "permission.replied") return this.permissionResolvedElsewhere(data);
-    if (type === "form.created") return this.elicitationWaiting(data.form ?? {});
-    const session = sessionId ? this.sessionByAgentId(sessionId) : undefined;
+    const payload = type === "form.created" ? data.form ?? {} : data;
+    const session = this.sessionByAgentId(payload.sessionID);
+    if (type === "permission.replied" && !session) return this.permissionResolvedElsewhere(data);
     if (!session) return;
     const inProgress = session.turnState === "in_progress";
+    const activity = this.activityFor(session);
+    if (event.durable?.aggregateID === session.agentSessionId && !activity.accept(event.durable.seq)) return;
+    activity.observe(type, payload, receivedMs, inProgress,
+      type === "session.tool.input.started" ? toolKind(String(data.name ?? "")) : "other", event.created);
+    if (type === "permission.asked") return this.receivePermission(data, receivedMs);
+    if (type === "permission.replied") return this.permissionResolvedElsewhere(data);
+    if (type === "form.created") return this.elicitationWaiting(payload);
     switch (type) {
       case "session.execution.started": {
         this.executionStarts.set(session.id, (this.executionStarts.get(session.id) ?? 0) + 1);
         this.endedExecutions.delete(session.id);
         // A Redirect's resume, steering read on, or our own prompt: the same turn.
-        if (inProgress) return;
+        if (inProgress) {
+          activity.begin(receivedMs);
+          return;
+        }
         // inbox.delivered follows execution.started, so the item it reads is still undelivered here.
         const parked = this.undelivered.get(session.id);
         const steer = this.steers.find((item) => item.sessionId === session.id && item.inboxId && parked?.has(item.inboxId));
@@ -4702,6 +4794,7 @@ export class VoiceSession {
       case "session.execution.interrupted":
       case "session.execution.failed": {
         if (!inProgress) return;
+        activity.end(receivedMs);
         const failure = data.error ? [data.error.type, data.error.message].filter(Boolean).join(": ") : undefined;
         await this.settleTurn(session, type === "session.execution.succeeded" ? "completed"
           : type === "session.execution.interrupted" ? "cancelled" : "failed",
@@ -4948,10 +5041,12 @@ export class VoiceSession {
   }
 
   private currentDoing(session: ManagedSession): string {
+    if (!this.agentConnected() || session.sessionState !== "ready") return `${session.alias}'s current activity is unavailable.`;
     if (session.turnState !== "in_progress") return `${session.alias} is idle.`;
-    const running = [...session.toolCalls].reverse().find((item) => item.status === "in_progress");
+    const activity = this.activityFor(session);
+    const running = [...session.toolCalls].reverse().find((item) => activity.running(item.toolCallId));
     const step = currentStep(session.plan);
-    const parts = [`${session.alias} is ${running ? toolDoing(running) : "working"}${session.turnStartedAt ? `, ${spokenDuration(Date.now() - session.turnStartedAt)} in` : ""}.`];
+    const parts = [`${session.alias} is ${running ? toolDoing(running) : "working"}${session.turnStartedAt && !session.observedMidTurn ? `, ${spokenDuration(Date.now() - session.turnStartedAt)} in` : ""}.`];
     if (step) parts.push(`Step ${step.index + 1} of ${session.plan.length}: ${step.content}.`);
     if (session.remark) parts.push(`It last said: ${session.remark}`);
     return parts.join(" ");
@@ -5018,7 +5113,7 @@ export class VoiceSession {
 
   // From permission.asked or catching up; each request is presented once. One for a session
   // Dogwalk has not attached is left for other clients.
-  private async receivePermission(request: Record<string, any>): Promise<void> {
+  private async receivePermission(request: Record<string, any>, observedAt?: number): Promise<void> {
     const requestId = String(request.id ?? "");
     const session = this.sessionByAgentId(String(request.sessionID ?? ""));
     if (!session || !requestId || this.permissions.has(requestId)) return;
@@ -5031,6 +5126,7 @@ export class VoiceSession {
     ];
     const resources = Array.isArray(request.resources) ? request.resources.map(String) : [];
     const permission: PendingPermission = {
+      observedAt,
       requestId,
       sessionId: session.id,
       alias: session.alias,
@@ -5142,8 +5238,42 @@ export class VoiceSession {
     return Array.from(this.sessions.values()).find((item) => item.agentSessionId === agentSessionId);
   }
 
+  private activityFor(session: ManagedSession): CurrentActivity {
+    let activity = this.activity.get(session);
+    if (!activity) this.activity.set(session, activity = new CurrentActivity());
+    return activity;
+  }
+
+  private currentActivity(session: ManagedSession, now = Date.now()) {
+    if (!this.agentConnected() || session.sessionState !== "ready") return { state: "stale" };
+    const activity = this.activityFor(session);
+    const elapsed = (at?: number | null) => at == null ? null : Math.max(0, Math.floor((now - at) / 1000));
+    const running = session.turnState === "in_progress";
+    const waits = [...this.permissions.values()].filter(p => p.sessionId === session.id).map(p => p.observedAt);
+    return {
+      ...activity.snapshot(now, running, waits),
+      evidence_age_seconds: elapsed(activity.observedAt),
+      ...(running ? { turn_seconds: session.observedMidTurn ? null : elapsed(session.turnStartedAt) } : { ended_seconds_ago: elapsed(session.turnEndedAt) }),
+    };
+  }
+
+  // One bounded observation rides a wake. No deltas, command text, tool input,
+  // paths, reports or private reasoning cross into this part of the context.
+  private activitySnapshot(): string {
+    const now = Date.now();
+    const sessions = [...this.sessions.values()].filter(s => s.sessionState !== "closed");
+    const priority = (s: ManagedSession) => this.follow?.sessionId === s.id ? 2 : s.turnState === "in_progress" ? 1 : 0;
+    sessions.sort((a,b) => priority(b) - priority(a));
+    const rows = sessions.slice(0, 8).map(s => ({
+      alias: s.alias, followed: this.follow?.sessionId === s.id, turn: s.turnState,
+      outcome: s.outcome, ...this.currentActivity(s, now),
+    }));
+    return `[current activity] ${JSON.stringify({ sessions: rows, omitted: sessions.length - rows.length })}`;
+  }
+
   private publicSession(session: ManagedSession): Record<string, unknown> {
     return {
+      current_activity: this.currentActivity(session),
       alias: session.alias,
       directory: relativeDirectory(session.cwd),
       session_state: session.sessionState,
@@ -5428,8 +5558,10 @@ export class VoiceSession {
       content_truncated: detail.content_text.length > 12_000 };
     const row = { ...detail, event, ts_ms: tsMs, clock_id: this.timingClockId, seq: ++this.timingSequence, ...this.producer };
     if (!scope.callSid || !scope.liveSessionId) {
-      // Kept for the next attach, which takes only an early Agent Connection's own rows.
-      if (!this.liveSessionId) this.earlyTimingRows = [...this.earlyTimingRows, row].slice(-20);
+      // Preserve the beginning of setup, even when reconciling many sessions.
+      // Per-session reads and event bursts must not evict the handshake.
+      if (!this.liveSessionId && !this.agentReady && detail.agent_request_id !== undefined &&
+          this.earlyTimingRows.length < 64) this.earlyTimingRows.push(row);
       return;
     }
     this.queueTimingRow(row, tsMs, scope);

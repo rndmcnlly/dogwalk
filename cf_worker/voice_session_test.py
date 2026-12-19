@@ -714,20 +714,24 @@ ORCHESTRATOR_SCRIPT = [
     # The Agent is OOM-killed mid-turn: the reason follows the bare error.
     ("[handoff del-o]", lambda ctx: [call("o-begin", "begin_prompt_turn", alias="Juniper", prompt=OOM_PROMPT)]),
     ('"agent_termination":"out_of_memory"', lambda ctx: [call("o-inspect", "inspect_managed_session", alias="Juniper")]),
-    # Steering: a Steer waits for the next step, a Redirect interrupts and resumes at once, and
+    ("[handoff del-fast]", lambda ctx: [call("fast", "begin_prompt_turn", alias="Maple", create_in=".",
+                                          prompt="Check formatting.", feedback="notify")]),
+    ("[handoff del-status]", lambda ctx: [call("fast-status", "say", text="Dozer is running a command.",
+                                              delegation_id="del-status", continues=False)]),
+    # Steering: additions and corrections interrupt and resume at once, and
     # cancelling withdraws steering the Agent has not read.
     ("[handoff del-s1]", lambda ctx: [call("s1-begin", "begin_prompt_turn", alias="Juniper", prompt=STEER_PROMPT)]),
-    ("[handoff del-s1]", lambda ctx: [call("s1-steer", "steer_prompt_turn", alias="Juniper", guidance=STEER_GUIDANCE, when="next_step")]),
+    ("[handoff del-s1]", lambda ctx: [call("s1-steer", "steer_prompt_turn", alias="Juniper", guidance=STEER_GUIDANCE)]),
     ("[handoff del-s2]", lambda ctx: [call("s2-begin", "begin_prompt_turn", alias="Juniper", prompt=REDIRECT_PROMPT)]),
-    ("[handoff del-s2]", lambda ctx: [call("s2-steer", "steer_prompt_turn", alias="Juniper", guidance=REDIRECT_GUIDANCE, when="now")]),
+    ("[handoff del-s2]", lambda ctx: [call("s2-steer", "steer_prompt_turn", alias="Juniper", guidance=REDIRECT_GUIDANCE)]),
     # A Redirect whose interrupt fails still has its steering admitted.
     ("[handoff del-s3]", lambda ctx: [call("s3-begin", "begin_prompt_turn", alias="Juniper", prompt=STUCK_PROMPT)]),
-    ("[handoff del-s3]", lambda ctx: [call("s3-steer", "steer_prompt_turn", alias="Juniper", guidance=STUCK_GUIDANCE, when="now")]),
+    ("[handoff del-s3]", lambda ctx: [call("s3-steer", "steer_prompt_turn", alias="Juniper", guidance=STUCK_GUIDANCE)]),
     # Steering sent as the last execution ends, which the Durable Object has not heard yet.
     ("[handoff del-s4]", lambda ctx: [call("s4-begin", "begin_prompt_turn", alias="Juniper", prompt=LATE_PROMPT)]),
-    ("[handoff del-s4b]", lambda ctx: before_reply(LATE_HOOK, [call("s4-steer", "steer_prompt_turn", alias="Juniper", guidance=LATE_GUIDANCE, when="next_step")])),
+    ("[handoff del-s4b]", lambda ctx: before_reply(LATE_HOOK, [call("s4-steer", "steer_prompt_turn", alias="Juniper", guidance=LATE_GUIDANCE)])),
     ("[handoff del-c]", lambda ctx: [call("c-begin", "begin_prompt_turn", alias="Juniper", prompt=CANCEL_PROMPT)]),
-    ("[handoff del-c]", lambda ctx: [call("c-steer", "steer_prompt_turn", alias="Juniper", guidance=CANCEL_GUIDANCE, when="next_step")]),
+    ("[handoff del-c]", lambda ctx: [call("c-steer", "steer_prompt_turn", alias="Juniper", guidance=CANCEL_GUIDANCE)]),
     ("[handoff del-c]", lambda ctx: [call("c-cancel", "cancel_prompt_turn", alias="Juniper")]),
     # The event stream drops twice under a running turn; the second time the turn ends unheard.
     ("[handoff del-d]", lambda ctx: [call("d-begin", "begin_prompt_turn", alias="Juniper", prompt=DROP_PROMPT)]),
@@ -843,6 +847,7 @@ ACCESS_PROGRAM = (
     'notes = Document("REPORT.md", "Read it here")\nup = Upload("talk-slides", "Drop the slides here")'
 )
 STEP_IDS = [
+    "fast", "fast-status",
     "cs-brief", "cs-create", "cs-list", "dr-brief", "h1-brief", "h1-create", "h1-begin", "h1-say-url", "h1-say",
     "ts-say", "h2-inspect", "h2-unfollow", "h2-say", "f-begin", "f-inspect", "o-begin", "o-inspect",
     "h3-discover", "h3-load", "h3-retag", "h3-close", "h3-list",
@@ -1810,6 +1815,7 @@ async def run_protocol(identity: str) -> None:
         killed = OrchestratorMock.tool_output("o-inspect")
         assert killed["turn_state"] == "failed" and killed["failure"] == f"Prompt Turn failed: {OOM_SENTENCE}", killed
         await wait_for(lambda: agent_connected_count() >= 3, 15)
+        await run_fast_feedback(mocks, dozer_id)
         await run_turn_control(mocks, juniper_id, beats)
 
         # Star opens the System Menu: muted input, a prompt clip, star goes back. Status is not in it.
@@ -2442,6 +2448,11 @@ async def run_protocol(identity: str) -> None:
         assert connected["started_ms"] <= connected["connected_ms"] < attached["ts_ms"], (connected, attached)
         early = [detail for event, detail in leg if event == "voice.timing" and detail.get("before_call")]
         assert any(row["event"] == "agent.sent" and row["route"] == "/api/info" for row in early), early
+        def setup_seq(route, event):
+            return min(row["seq"] for row in early if row["event"] == event and row["route"] == route)
+        # Both requests leave before either answer is processed.
+        routes = ("/api/info", "/api/session/active")
+        assert max(setup_seq(r, "agent.sent") for r in routes) < min(setup_seq(r, "agent.received") for r in routes)
         assert all(connected["started_ms"] <= row["ts_ms"] < attached["ts_ms"] for row in early), early
         await next_matching(mocks.live_messages, lambda item: item.get("type") == "session.commentary.append" and "Dogwalk." in str(item.get("content")))
         await mocks.send_live(transcript("input", "Yes, pair that browser.", 2000, 2800))
@@ -2690,6 +2701,45 @@ def requested(agent: AgentGatewayMock, method: str, path: str) -> list[int]:
     return [index for index, item in enumerate(agent.seen) if (item["method"], item["path"]) == (method, path)]
 
 
+async def run_fast_feedback(mocks: SocketMocks, dozer_id: str) -> None:
+    """Count actual Responses requests and gateway reads across three distinct feedback paths."""
+    agent = mocks.agent
+    def said(text):
+        return sum(m.get("content") == text for m in mocks.seen if m.get("type") == "session.commentary.append")
+    baseline = len(OrchestratorMock.requests)
+    agent.mark()
+    await mocks.send_live(transcript("input", "Start Maple here on formatting. Just let me know when done.", 24160, 24200))
+    await mocks.send_live(delegation("del-fast", 24210))
+    prompt = await agent.next_request(lambda item: item["body"] == {"text": "Check formatting."})
+    maple = prompt["path"].split("/")[-2]
+    await wait_for(lambda: said("Maple accepted the assignment."), 10)
+    assert len(OrchestratorMock.requests) == baseline + 1
+    await agent.start(dozer_id)
+    await agent.tool(dozer_id, "call_background", "shell", {"command": "hidden-argument"}, end=None)
+    def received():
+        return any(row["event"] == "voice.timing" and '"call_background"' in row["detail"]
+                   and "session.tool.called" in row["detail"] for row in call_activity_rows("CA_VOICE_TEST2", True))
+    await wait_for(received, 10)
+    reads = len(agent.seen)
+    await mocks.send_live(transcript("input", "What's Dozer doing?", 24220, 24270))
+    await mocks.send_live(delegation("del-status", 24280))
+    await wait_for(lambda: said("Dozer is running a command."), 10)
+    assert len(agent.seen) == reads
+    [snapshot] = [i["content"] for i in OrchestratorMock.requests[-1][1]["input"]
+                  if str(i.get("content")).startswith("[current activity]")]
+    assert "hidden-argument" not in snapshot
+    rows = {s["alias"]: s for s in json.loads(snapshot.removeprefix("[current activity] "))["sessions"]}
+    assert rows["Maple"]["followed"] and not rows["Dozer"]["followed"]
+    assert rows["Dozer"]["tools"][0]["kind"] == "execute" and rows["Dozer"]["evidence_age_seconds"] >= 0
+    await agent.finish(maple)
+    await wait_for(lambda: said("Maple finished its turn."), 10)
+    await wait_for(lambda: any('"announced":true' in line for line in queued_lines()), 10)
+    assert len(OrchestratorMock.requests) == baseline + 2
+    await agent.finish(dozer_id)
+    await wait_for(lambda: '"announced":true' in latest_user_text(), 10)
+    assert said("Maple accepted the assignment.") == said("Maple finished its turn.") == 1
+
+
 async def run_turn_control(mocks: SocketMocks, sid: str, beats) -> None:
     """Steering, cancelling, a dropped event stream, Co-presence, an Elicitation, and prompt
     delivery through the gateway, against OpenCode's native API. Juniper is idle and followed."""
@@ -2697,20 +2747,16 @@ async def run_turn_control(mocks: SocketMocks, sid: str, beats) -> None:
     stopped = 'turn_stopped: {"alias":"Juniper"'
     failed_before = harness_count('turn_failed: {"alias":"Juniper"')
 
-    # A Steer waits for the step under way: the Agent reads it at the next step boundary
-    # (inbox.delivered), which is a beat, and the turn ends once, completed.
+    # Even an addition redirects immediately. Delivery is a beat.
     agent.mark()
     await mocks.send_live(transcript("input", "Have Juniper document the parser's entry point.", 24500, 25100))
     await mocks.send_live(delegation("del-s1", 25150))
     steer = await agent.next_request(lambda item: (item["body"] or {}).get("text") == STEER_GUIDANCE)
     assert (steer["path"], steer["body"]) == (f"/api/session/{sid}/prompt", {"text": STEER_GUIDANCE, "delivery": "steer"}), steer
     await wait_for(outputs_back("s1-steer"), 10)
-    assert OrchestratorMock.tool_output("s1-steer")["when"] == "next_step"
-    assert not requested(agent, "POST", f"/api/session/{sid}/interrupt"), "a Steer interrupted the step under way"
-    [pending] = agent.inbox.pop(sid)
-    await agent.emit("session.step.ended", sessionID=sid, tokens={"input": 900, "output": 40})
-    await agent.emit("session.inbox.delivered", sessionID=sid, inboxID=pending["id"])
-    await agent.emit("session.step.started", sessionID=sid)
+    assert OrchestratorMock.tool_output("s1-steer")["when"] == "now"
+    [i] = requested(agent, "POST", f"/api/session/{sid}/interrupt")
+    assert agent.seen[i]["query"] == {"resume": "true"} and not agent.inbox.get(sid)
     await wait_for(lambda: "Juniper has the correction." in beats(), 10)
     await agent.text(sid, STEERED_REPORT)
     checks = len(requested(agent, "GET", "/api/session/active"))
@@ -2720,7 +2766,7 @@ async def run_turn_control(mocks: SocketMocks, sid: str, beats) -> None:
     assert len(requested(agent, "GET", "/api/session/active")) == checks, "a plain success was checked"
     rows = await asyncio.to_thread(call_activity_rows, "CA_VOICE_TEST2")
     delivered = [json.loads(row["detail"]) for row in rows if row["event"] == "agent.turn.steer_delivered"]
-    assert [(item["inbox_id"], item["when"]) for item in delivered] == [(pending["id"], "next_step")], delivered
+    assert len(delivered) == 1 and delivered[0]["when"] == "now", delivered
 
     # A Redirect interrupts with resume: the interrupted execution and the resumed one share a
     # millisecond, and the check the interrupt asks for finds the session running, which does not
@@ -2794,6 +2840,7 @@ async def run_turn_control(mocks: SocketMocks, sid: str, beats) -> None:
         asyncio.run_coroutine_threadsafe(agent.finish(sid), loop).result(5)
 
     LATE_HOOK.append(finish_unheard)
+    prior_interrupts = requested(agent, "POST", f"/api/session/{sid}/interrupt")
     ended = harness_count(stopped)
     observed = harness_count("turn_started_elsewhere:")
     agent.mark()
@@ -2804,23 +2851,27 @@ async def run_turn_control(mocks: SocketMocks, sid: str, beats) -> None:
     await agent.release()
     await wait_for(lambda: harness_count(stopped, '"outcome":"completed"', LATE_PROMPT_REPORT) == 1, 10)
     await wait_for(lambda: harness_count('turn_started_by_steer: {"alias":"Juniper"', LATE_GUIDANCE) == 1, 10)
+    # The event socket can drain before the inbox read and model feedback.
+    await wait_for(outputs_back("s4-steer"), 10)
+    assert requested(agent, "POST", f"/api/session/{sid}/interrupt") == prior_interrupts, "late guidance was interrupted"
     assert OrchestratorMock.tool_output("s4-steer")["ok"] is True
     assert harness_count("turn_started_elsewhere:") == observed, "the steer's execution was taken for another client's"
     await agent.text(sid, LATE_REPORT)
     await agent.finish(sid)
     await wait_for(lambda: harness_count(stopped, '"outcome":"completed"', LATE_REPORT) == 1, 10)
     rows = await asyncio.to_thread(call_activity_rows, "CA_VOICE_TEST2")
-    assert not [row for row in rows if row["event"] == "agent.turn.steer_delivered" and json.loads(row["detail"])["when"] == "next_step"][1:], \
+    assert len([row for row in rows if row["event"] == "agent.turn.steer_delivered"]) == 3, \
         "the steer's assignment was reported as a correction"
     assert [json.loads(row["detail"]).get("admitted_by") for row in rows if row["event"] == "agent.turn.started"].count("steer") == 1
 
     # Cancelling withdraws steering the Agent has not read, then interrupts without resume.
+    agent.fail_interrupts = 1  # leave the correction pending
     agent.mark()
     await mocks.send_live(transcript("input", "Have Juniper rewrite the tokenizer.", 26500, 27100))
     await mocks.send_live(delegation("del-c", 27150))
     await agent.next_request(lambda item: item["body"] == {"text": CANCEL_PROMPT})
     await agent.text(sid, CANCEL_REPORT)
-    interrupt = await agent.next_request(lambda item: item["path"] == f"/api/session/{sid}/interrupt")
+    interrupt = await agent.next_request(lambda item: item["path"] == f"/api/session/{sid}/interrupt" and not item["query"])
     assert interrupt["query"] == {}, interrupt
     [steered] = [index for index, item in enumerate(agent.seen) if (item["body"] or {}).get("text") == CANCEL_GUIDANCE]
     withdrawn = [index for index, item in enumerate(agent.seen)
