@@ -1,7 +1,7 @@
 # Dogwalk Cloudflare Worker
 
 This Worker is the production Dogwalk service at `https://dogwalk.tools`. It
-provides Twilio PSTN voice, phone registration, Daytona sandbox lifecycle,
+provides Twilio PSTN voice, caller admission, Daytona sandbox lifecycle,
 Managed Session multiplexing, recovery, and a read-only Diagnostics surface.
 
 This is a public repository for Adam's operator-managed deployment. Public
@@ -32,7 +32,7 @@ npm run deploy
 
 ### OpenAI Keys and Budget
 
-Every OpenAI key Dogwalk uses lives in the Dogwalk project (`OPENAI_PROJECT_ID`), one key per
+Operator OpenAI keys live in the Dogwalk project (`OPENAI_PROJECT_ID`), one key per
 architectural component, named for it, so the Platform's Usage page (group by API key) and API
 Keys page (monthly spend per key) say what costs what (issue #57):
 
@@ -40,8 +40,8 @@ Keys page (monthly spend per key) say what costs what (issue #57):
 |---|---|---|
 | `dogwalk-voice-frontend` | Worker secret `OPENAI_API_KEY` | GPT-Live accept, sideband, hangup |
 | `dogwalk-orchestrator` | Worker secret `ORCHESTRATOR_API_KEY` | Session Orchestrator, Memory writer, next-call greeting |
-| `dogwalk-sandbox-agents` | Daytona project secret `DOGWALK_OPENAI_API_KEY` | OpenCode in every Sandbox |
-| `dogwalk-dev-laptop` | `OPENAI_API_KEY` in the repository-root `.env` | `delegation_probe.py`, `orchestrator_spike.py`, voice research |
+| `dogwalk-sandbox-agents` | Daytona project secret `DOGWALK_OPENAI_API_KEY` | Root Sandbox only |
+| `dogwalk-dev-laptop` | `OPENAI_API_KEY` in the repository-root `.env` | `delegation_probe.py`, `orchestrator_spike.py` |
 
 Both Worker secrets are required: the Orchestrator never falls back to the Voice Frontend's key.
 To rotate the Sandbox key, write the secret again with its allowed host (Daytona SDK
@@ -51,9 +51,12 @@ existing name replaces it without asking: that is why this one is not `OPENAI_AP
 Laptop copies of the new keys live in `~/.tokens/dogwalk-openai/` (mode 0600, not in the
 repository).
 
-The Dogwalk project has a hard monthly spend limit of $80 (Platform: Project Settings, Limits),
-below the organization's limit, so Dogwalk running out cannot stop other projects; requests then
-fail with 429. `DOGWALK_MONTHLY_BUDGET_USD` in `wrangler.toml` mirrors it: change both together.
+`DOGWALK_MONTHLY_BUDGET_USD` is an $80 warning threshold. Confirm actual enforcement separately.
+For guests use one restricted project key for Responses generation with `gpt-6.1-terra`
+and `gpt-6-luna`. Set it directly in Daytona Secrets or supply it from a hidden local
+prompt to the SDK. Restrict the host to `api.openai.com`. No guest key belongs in
+Worker secrets or the image. Guests share the operator's project and spending
+authority. The deployment check can verify the secret name and allowlist only.
 Separately, the organization is prepaid: at a zero credit balance every project stops
 (`credit_balance_exhausted`), whatever the budgets say.
 
@@ -69,9 +72,8 @@ how much of the budget is used once the month passes 75%; and a refused accept n
 or the credit balance. Apply `migrations/2026-11-18-spend.sql` remotely before deploying; it
 carries in the $58.45 the Platform showed for November before the ledger existed.
 
-`DOGWALK_IDENTITY_SECRET` should be a stable random value. Changing it prevents
-recovery by provider label for assignments that have not yet stored a Daytona
-ID.
+`DOGWALK_IDENTITY_SECRET` signs SIP context. Rotation invalidates in-flight
+context. Provider labels use the random User identity stored in D1.
 
 Set `OPENAI_PROJECT_ID` in `wrangler.toml`. In the matching OpenAI project,
 subscribe `https://dogwalk.tools/openai/live` to `live.transport.incoming` and
@@ -81,7 +83,10 @@ store its `whsec_...` signing secret as `OPENAI_WEBHOOK_SECRET`.
 region that holds it). `build_sandbox_image.py` builds it: OpenCode `2.2.7`, the Agent
 Gateway as entrypoint, tmux, a desktop (xfce4, noVNC, Chromium) and ttyd for Human Takeover,
 passwordless sandbox-local `sudo`, and network diagnostic utilities. The OpenCode config
-selects `openai/gpt-6.1-sol`. Every Sandbox is a virtual machine, so Chromium keeps its own
+selects `openai/gpt-6.1-terra` for coding and `openai/gpt-6-luna` for titles.
+Build `dogwalk-agent-20261218-v2` with both model defaults and the guest secret alias.
+Both keys need Responses access to those two models in the same project.
+Every Sandbox is a virtual machine, so Chromium keeps its own
 sandbox.
 
 From the repository root, build a new immutable version rather than replacing
@@ -107,16 +112,46 @@ Sandbox holds a `dtns_` placeholder; see `../SANDBOX_AGENT_GATEWAY.md`.
 If a sandbox is deleted directly in Daytona, D1 temporarily retains a stale
 provider ID. Daytona keeps answering for a deleted Sandbox, with status `deleted`,
 which the adapter reads as 404. On the next registered call that atomically clears the
-reference and starts idempotent replacement provisioning. The Registration is
+reference and starts idempotent replacement provisioning. The User is
 retained; the deleted sandbox's files and Agent-held session history are not.
 
-Normal user sandboxes are not disposable. They pause after 15 idle minutes (an open
-Agent event WebSocket counts as activity), keeping memory as well as disk, and are never
-deleted by Daytona. Daytona also limits a run to 24 hours, then pauses; each call restarts
-that limit. Nothing but a call wakes one (`wake_on_request` is off). A call resumes that same
+Sandboxes pause after 15 idle minutes, keeping memory as well as disk. Daytona also
+sets a 24-hour run deadline. Nothing but a call wakes one (`wake_on_request` is off). A call resumes that same
 Sandbox, usually within a few seconds, with the Agent's processes, files, and session
 history, until Dogwalk reaps it (below). Replacement otherwise occurs only after explicit
 provider-side deletion or the caller's confirmed recovery replacement.
+
+### Unattended Prompt Turns
+
+Daytona [does not count background processes as activity](https://www.daytona.io/docs/en/sandboxes/).
+The [v2 SDK](https://github.com/daytona/clients/blob/main/sdk-python/src/daytona/v2/sandbox.py)
+documents two independent clocks. The existing 30-second VoiceSession alarm sends
+`POST /sandboxes/{id}/reset-idle-timer` every five minutes and re-anchors the
+wall-clock deadline with `PATCH /sandboxes/{id}/lifecycle-policy` (`timeout_seconds: 86400`)
+every twelve hours. The first alarm after reconstruction can renew both early.
+Never rely on WebSocket heartbeats for either clock.
+
+During a call the caller keeps the Sandbox awake. Otherwise check active membership,
+the exact assignment, running provider state and OpenCode `/api/session/active`.
+After a disconnect or object restart, reconnect and reconcile from the Agent before
+renewing. Never automatically submit another prompt, answer a Permission Request,
+or start a paused machine. One runnable Managed Session suffices. If all remaining
+turns await permission, omit explicit idle resets and check again within five
+minutes in case another client's answer was missed. Preview checks may themselves
+keep the VM awake. A call resumes a paused VM and rereads pending requests.
+Unmanaged background scripts have no guarantee. After ten minutes without
+verification, slow down retries, eventually to twenty-minute intervals. Provider
+failures, alarm delays, exhausted credit and quota limits can still interrupt work.
+
+D1 `sandbox_assignments.work_until` marks the twenty-minute freshness window
+from admission or the last renewal. Expired means unverified. Only zero permits
+maintenance or inactivity reaping, even after a prolonged outage. The daily reap
+checks again in the atomic detach. Completion clears the marker when the last
+turn ends. A paused or unreachable Sandbox may need a call to reconcile it.
+The operator still needs a maintenance freeze for a race-free cutover.
+Run `node --test cf_worker/unattended_test.mjs` and
+`node --experimental-strip-types cf_worker/daytona_test.ts` for accelerated
+clock and provider request checks. These tests use simulated providers.
 
 ### Sandbox Reaping
 
@@ -189,83 +224,20 @@ runs only on that schedule, so the first candidates appear after the next 10:17
 UTC following a deploy. Locally, `wrangler dev --test-scheduled` exposes
 `/__scheduled?cron=17+10+*+*+*`, which the smoke test uses.
 
-### User Reaping
-
-The same daily pass runs User reaping first (`reapUsers` in `src/index.ts`, issue
-#50), then Sandbox reaping, so a Sandbox a User reap let go of is deleted in the
-same pass. It looks for Users who are not reaped and have made no Voice Call for
-`USER_REAP_AGE_DAYS` (default 365, minimum 1), measured from
-`voice_calls.user_id` (not `users.last_seen_at`, which only Home calls move;
-`registered_at` counts when there are no calls), with the same in-progress and
-unlinked-Home-call guards. At most ten per pass, oldest first.
-`USER_REAP_MODE` ships as `dry-run`, which only audits `user.reap.candidate`
-(`user_id`, `last_call_at`, `idle_days`); `reap` reaps.
-
-In `reap` mode, one D1 batch whose every statement rechecks idleness moves the
-Handle into `retired_handles` (the renaming quarantine), deletes the Voice
-Reference and the identity's `pairing_codes`, records any still-assigned Sandbox
-in `sandbox_deletions` and clears the assignment, then clears `handle`,
-`home_phone`, and `home_used_at` and sets `reaped_at`. It audits
-`user.reap.started` (`sandbox_reaped` says whether it took a Sandbox). A User
-whose reap throws is audited `user.reap.failed` and retried next pass; the
-others, and forgetting, go ahead.
-
-Then, in this pass and later ones until it succeeds, the pass forgets each
-reaped User with `forgotten_at` NULL (ten per pass): `POST /forget` on their
-VoiceSession revokes any Paired Browser access through the outbox and wipes the
-object's storage (`deleteAll`, no alarm). A 409 (revocations still pending, or a
-call or compaction in flight) leaves it for the next pass. The pass then removes
-the free-text keys (`FORGOTTEN_TEXT_PATHS`: `content_text`, `text`, `alias`,
-`previous`, `directory`, `message`, `error`, `detail`, `said`, `command`,
-`place`, `device`, `display`) from the `call_activity` and `audit_log` details
-of the User's calls (linked ones, their Registration call, and
-Roaming attempts at their Handle), keeping the timing,
-sets `forgotten_at`, and audits `user.forgotten` (`activity_rows`, `audit_rows`)
-or `user.forget.failed` (`message`). The wiped object keeps one `forgotten`
-tombstone key, so a later instance never back-patches keys into it, and the
-admin conversations and call content views, like Paired Browser routes, skip
-reaped or forgotten Users.
-
-Apply `migrations/2026-11-19-user-reaping.sql` remotely before deploying (it
-adds `users.registered_from` and `users.forgotten_at`):
-
-```sh
-npx wrangler d1 execute dogwalk --remote --file migrations/2026-11-19-user-reaping.sql
-```
-
-Recent User reaping, candidates included in a dry run:
-
-```sh
-npx wrangler d1 execute dogwalk --remote --command \
-  "SELECT datetime(ts, 'unixepoch') AS at, event, detail FROM audit_log
-    WHERE event LIKE 'user.%' ORDER BY id DESC LIMIT 50"
-```
-
-To turn reaping on after reviewing candidates, set `USER_REAP_MODE = "reap"` in
-`wrangler.toml` and deploy. A reap is never undone: the person is invited again
-and registers as a new User.
-
-### Registration Cooldown
-
-A number that registered a User within `REGISTRATION_COOLDOWN_HOURS` (default
-24; `0` turns it off) cannot register another. The caller hears why right after
-their invite words match, before the readback, so the words are not spent; the
-Registration batch rechecks it (`registration.cooldown`, `stage` `readback` or
-`confirm`). `users.registered_from` records the number each Registration came
-from. There is no cap on Users per phone. The Access Control root on the
-Diagnostics Surface lists numbers that registered three or more Users in 30
-days (`busy_numbers` in `/admin/api/state`, masked in the redacted lens).
 
 ## Deploying Changes
 
 From the repository root, `uv run --script deploy.py` deploys with the `cf`
 `personal` profile and then refreshes the VoiceSession Durable Object. A Durable
-Object keeps running its starting code while it holds the outbound ACP
+Object keeps running its starting code while it holds the outbound Agent event
 WebSocket, so a plain `wrangler deploy` leaves calls on the old version. The
-script waits until no call is in progress, then stops the Sandbox so the object
+script waits until no call is in progress, then pauses eligible Sandboxes so the object
 reloads; stopping it mid-call would leave the caller without sessions while the
 object, still on old code, reconnects. `--no-deploy` performs
 only the refresh.
+
+Refresh and patch operations skip active work. A skipped Sandbox may continue
+using the previous Worker until the turn ends and a later refresh runs.
 
 The `npx wrangler d1 execute dogwalk --remote ...` commands in this runbook use
 wrangler's own login, which may be a different Cloudflare account (on Adam's
@@ -281,535 +253,30 @@ export CLOUDFLARE_API_TOKEN=$(python3 -c 'import json,pathlib;print(json.loads((
 A deploy is refused unless `DAYTONA_IMAGE` is a ready image and `DAYTONA_AGENT_SECRET`
 exists: without either, no new Sandbox could be created.
 
-### Cutting Over to Daytona v2
+## Caller ID and Vouches
 
-Daytona v2 is a separate platform: nothing on v0 is migrated, and every User's next call
-gets a fresh Sandbox. Their Memory, Registration, and Voice Donations live in Cloudflare
-and stay. With no call in progress:
+Validate Twilio before using `From`. Resolve the active User once, on insertion of the Voice Call. Denials and ended calls cannot become admitted calls on retry. Unknown, hidden or malformed numbers receive a spoken refusal before any Sandbox work. No separate voice enrollment, registration or fallback login exists. `list_vouches`, `vouch_for_number` and `retract_vouch` use the caller's live call binding. A Vouch creates no Sandbox until first call.
 
-1. Build the image (above) and store the secret (OpenAI Keys and Budget).
-   Stop every v0 Sandbox that is running, at <https://app.daytona.io>: an open Agent event
-   WebSocket would keep a Durable Object on the old code, and `deploy.py` sees only v2.
-2. Deploy: `uv run --script deploy.py`. `DAYTONA_API_KEY` is unchanged: Daytona syncs it.
-3. Immediately apply the migration that forgets v0 assignments, so a call in between at
-   worst finds its Sandbox missing and provisions a fresh one:
+Dogwalk imposes no enrollment or inference spending cap. Provider quotas, available credit and concurrent Sandbox limits still apply. New Vouches fail closed until `GUEST_AGENT_SECRET = "DOGWALK_GUEST_OPENAI_API_KEY"` is enabled and the guest-capable image is ready. The Worker, GPT-Live and Orchestrator still share operator infrastructure. `ACCESS_THREAT_MODEL.md` lists residual risks.
 
-   ```bash
-   (cd cf_worker && npx wrangler d1 execute dogwalk --remote --file migrations/2026-11-25-daytona-v2.sql)
-   ```
+Create a dedicated restricted guest key in the existing OpenAI project. After authorization for the Daytona write, use private `secret.run` with one masked environment input `DOGWALK_NEW_GUEST_KEY` without retention. Run `uv` with arguments `["run","--offline","--python","3.13","--with","daytona==2.2.0","python","-c","import cutover as c; c.install_guest(c.daytona_client())"]` from the repo. The helper uses the existing local Daytona login, requests create-only semantics and verifies the allowlist. Stop if the name is taken, the provider refuses create-only semantics or the project is unclear. Never send the key in chat, command arguments, Worker configuration or image layers.
 
-4. Verify with a call: the Opening, `agent_connected` in the call timeline, a short Prompt
-   Turn, then a Terminal and a Desktop on a paired browser.
-5. Delete the old Sandboxes, snapshots, and the `dogwalk-openai` secret at
-   <https://app.daytona.io> when nobody needs them. This Worker cannot reach them.
+### One-time cutover from the former schema
 
-## Invite Codes
+1. Verify the Root Number independently. `cutover.verified_phone(source)` accepts an operator-designated owner-only local file containing one E.164 number. Bind its return value privately; never infer ownership from an assignment, usage or registration order. Verify the image, credentials, operator authorization and private source before deletion. Stop ingress and old writers including cron, drain calls and close old browser connections. Retain a verified encrypted offline database backup. Deleting Sandbox disks is irreversible even with that backup.
+2. `uv run --script cutover.py` reads only the Dogwalk D1 assignments and Daytona resources labelled `dogwalk.dev/managed-by=dogwalk`. It reports counts. Inside the private cutover process save the result of `inventory(client, assignments())` as the reviewed manifest in protected storage. Each provider ID and `identity-v1:` label must match D1 and a fresh direct lookup. Unexpected labelled resources, incomplete provisioning, pending deletes or inventory drift block deletion. A `missing` or `reaped` row without a provider ID has no deletion target.
+3. Only during the authorized freeze, call `retire(client, approved)` with the reviewed manifest. It repeats the inventory and verifies each target directly before deletion. Include the former operator. Never delete by name prefix, region or project membership. If interrupted, keep the freeze, verify the manifest against D1 and reconcile each ID privately. Do not broaden the deletion scope. Wait for `receipts(client, approved)` to confirm every deletion and an empty managed inventory. Recheck after provider indexing settles.
+4. Apply `migrations/2026-12-18-vouches.sql` as a single transaction with private bound inputs in `cutover_root(phone TEXT NOT NULL)` and `cutover_retired(user_id INTEGER PRIMARY KEY, identity_hash TEXT NOT NULL, provider_id TEXT UNIQUE NOT NULL)` from the receipts. All legacy identities are quarantined, including the operator. History and spend stay intact. Verify one fresh root, zero assignments, zero Vouches, unchanged spend, clean foreign keys and no late managed resources before reopening. The first call creates a fresh Workspace. Keep ingress closed if recovery is necessary: a database restore cannot recover deleted files or Agent Sessions.
 
-Invite Codes are maintained directly in D1. Omit `expires_at` for no expiration
-and `max_uses` for unlimited registrations.
+5. With ingress and scheduled writers still frozen, deploy the replacement Worker. Verify the serving version and bindings, authenticate to Diagnostics and confirm the migrated root-only graph and empty assignment list through the new Worker. Retire old event connections and confirm no old version is serving before restoring scheduled writers and reopening ingress. On failure keep traffic closed and repair forward.
 
-```sql
-INSERT INTO invite_codes (code_words, expires_at, max_uses)
-VALUES ('three pgp words', unixepoch('now', '+7 days'), 5);
-```
+`deploy.py` requires the versioned image named by `build_sandbox_image.py` to be ready. Its authenticated `active-assignments` lookup limits maintenance to assigned, reachable Sandboxes. A patch dry run skips sleeping Sandboxes. Keep admission and Vouch changes paused during maintenance: provider operations and the database lookup cannot be atomic.
 
-Registered Users can also create Invitations by voice (`src/invitations.ts`):
-each is an `invite_codes` row with `max_uses = 1` and a 24-hour expiry, plus an
-`invitations` row naming the inviter, an optional bound recipient, and
-revocation, hiding, and redemption times. A User holds at most three active
-Invitations. Operator codes are unaffected. Nothing is deleted; trace the
-invitation graph in `/admin` under Access Control. Select a User to see
-who invited them and the Invitations they created, or select an Invitation to
-follow its inviter and registered invitee. Hidden and revoked history remains
-visible. The default view masks all phone numbers and omits Invite Code words;
-the operator's verbose toggle reveals them. This is read-only and unavailable
-to Paired Browsers. The same graph can be queried with:
+For fresh databases `schema.sql` creates no root and all calls fail closed. Seed the verified User with an opaque random identity, then insert `(1, user_id)` into `access_root` once. The independent speaker service and previously collected research data are outside this migration. Removing Worker bindings does not delete them.
 
-```sql
-SELECT inviter.handle AS inviter, v.code_words, invitee.handle AS invitee,
-       v.redeemed_from, invitee.registered_at, v.recipient_phone, v.revoked_at, v.hidden_at
-  FROM invitations v JOIN users inviter ON inviter.id = v.inviter_user_id
-  LEFT JOIN users invitee ON invitee.id = v.redeemed_by_user_id
- ORDER BY inviter.handle, invitee.registered_at;
-```
+Revocation disconnects unreachable Users, deletes outstanding Pairing Codes, and detaches their assignments in the same D1 batch. It immediately requests call, browser and provider shutdown. The minute cron retries remote cleanup and forgetting. Check `sandbox_deletions` for pending deletion and `pending_sandbox_creates` for lost replies. After withdrawal, cleanup searches by the old identity label and exact create name, initially every minute and then hourly. Empty searches leave the obligation open. Existing SSH and preview connections can survive until provider shutdown succeeds. No retired identity or assignment is reused. The daily inactivity pass excludes the root.
 
-## Users, Handles, and Homes
-
-A User (`users`) is a two-word Handle (`src/handles.ts`), an opaque
-`identity_hash` that keys their VoiceSession Durable Object
-and their Daytona label `identity-v1:<hash>`, Registration provenance, and at
-most one Home number. Registration assigns a random Handle and speaks it twice.
-An unexpired Home (used within 90 days) selects the User, and the shadow Identity
-Check (below) runs before the Voice Agent but never withholds entry;
-`voice_calls.user_id` records which User a call reached. `voice_references` holds
-enrolled speaker embeddings (never audio). The `SPEAKER` Service Binding reaches
-the separately deployed `dogwalk-speaker` Worker (`../speaker_worker/`), which
-scores audio against them; operator-only `/admin/api/voice-verify` routes expose
-it for calibration and answer 503 when it is unbound or unreachable. Local tests
-bind `speaker_mock.js` in its place (see Verification). A Home call, and each
-challenge take, warm the verifier in the background (`warmSpeaker`, a `waitUntil`
-that never delays TwiML and drops every failure), so a later challenge skips the
-3–5 s model load. Warmth belongs to one machine, so a User's warms and scores all
-go through their VoiceSession Durable Object (`userSpeaker` and `hostSpeaker` in
-`src/voice_verify.ts`, routes `/speaker/warm|embed|verify`): a Durable Object
-stays where it was created, and a Service Binding call runs on its caller's
-server, so the instance warmed at call arrival is the one that scores. Each
-hosted score calls `warm()` first and reports `cold`, which `identity.round` and
-`practice.round` log.
-
-`migrations/2026-11-11-users.sql` converted the phone-keyed `registrations`
-table, keeping each existing `identity_hash` so Durable Objects, Sandboxes, and
-pairing tokens survived. It was followed by a one-time operator back-patch, kept
-out of Git because it names Handles: relabel each Sandbox from
-`phone-hmac-v1:` to `identity-v1:` (Daytona's label PUT replaces all labels, so
-read and write back the rest), assign Handles to migrated Users, and store the
-operator's Voice Reference.
-
-## Voice Donations
-
-Any caller can donate engineering voice samples (DOMAIN.md, Voice Research)
-without an account: an unregistered caller says "donate" at the registration
-prompt, and a User asks the Voice Agent, whose `start_voice_donation` tool leaves
-a `donation` handoff so `/voice/after-live` redirects to `/voice/donation`. That
-route speaks the consent script (`CONSENT_VERSION` in `src/voice_donation.ts`;
-change the version with the words) and records nothing without a spoken yes.
-Each round then starts a caller-only `<Start><Stream>` to
-`wss://dogwalk.tools/voice/donation/stream/<capability>`, plays
-`/voice/donation/tone.wav`, and says the prompt inside a speech `<Gather>` whose
-action (`/voice/donation/round`) keeps the transcript, stops that stream, and
-starts the next round. Eight challenge phrases (`src/challenge_phrases.ts`, the
-generator the Identity Check uses) and two free-speech prompts make about
-three minutes. A short "stop" ends it, keeping what was recorded. Never `<Record>`.
-
-The stream upgrade must carry a valid Twilio signature (over its wss URL) and an
-unexpired HMAC capability (`DOGWALK_IDENTITY_SECRET`) naming one round of one
-session and the Twilio account that requested it; the start event must match
-that account, session, round, and 8 kHz mono mu-law. The Worker itself holds the
-WebSocket for the round, buffers frames in memory (at most 90 seconds), and on
-stop or close writes `round-NN.wav` (8 kHz mono 16-bit PCM decoded from what
-Twilio sent, lost frames filled with silence and counted) to the private R2
-bucket `dogwalk-voice-research` (binding `RESEARCH_AUDIO`), then records the
-stream in `session.json` with a conditional put, as the round webhooks do.
-Layout: `donations/YYYY-MM-DD/<session id>/{session.json,round-NN.wav}`. Nothing
-about a donation goes to D1 except Call Activity events (`donation.*`) that never
-name the session; the bucket stores no phone number, CallSid, User, or Handle.
-
-From the repository root, with the personal Cloudflare profile:
-
-```bash
-uv run --script voice_research.py list                  # time, session id, outcome, rounds, size
-uv run --script voice_research.py pull [SESSION ...]    # default: everything not yet pulled
-uv run --script voice_research.py delete SESSION --yes  # a donor asked; removes the local copy too
-```
-
-Pulls land in `~/Library/Application Support/Dogwalk/voice_research/<date>/<session>/`
-(mode 0700, files 0600, outside Git). A donor asking for deletion names roughly
-when they called; match it against `list`. Annotate speaker and microphone
-beside the pulled copy, not in the bucket.
-
-## Challenge Practice
-
-A User asks the Voice Agent to "challenge me" or "test my voice" (DOMAIN.md,
-Challenge Practice); its `start_challenge_practice` tool leaves a `practice`
-handoff, so `/voice/after-live` redirects to `/voice/practice`
-(`src/challenge_practice.ts`). That route checks for the call's User's Voice
-Reference (`voice_calls.user_id`) and the `SPEAKER` binding, returning to `/voice`
-with a spoken reason when either is missing, and starts round one. Rounds come
-from the engine Challenge Practice shares with the Identity Check
-(`src/challenge_rounds.ts`; practice keeps only its words and limits). Each round
-inserts a transient `challenge_rounds` row with a fresh phrase, starts a caller-only
-`<Start><Stream>` to `/voice/practice/stream/<capability>` (the same signed,
-per-round machinery as Voice Donations, in `src/caller_stream.ts`), plays the
-tone, and says the phrase inside a speech `<Gather>`. Its action,
-`/voice/practice/heard`, checks the transcript first (`phraseMatches` in
-`src/challenge_phrases.ts`, shared with the Identity Check): every
-content word in order, plurals forgiven, insertions allowed, or the round is a
-wrong phrase and is not scored. Every phrase Gather (donation rounds too) passes
-the phrase's content words as speech `hints`. A short "repeat", "say that
-again", "again", "what", or "pardon" replays the phrase as a new take (its own
-stream and capability, `challenge_rounds.take`), up to three times per round,
-without counting it; a fourth request moves to a fresh phrase (`repeat_limit`). A captured answer, matched or a wrong phrase (never
-silence, "stop", or a repeat request), first plays the received cue,
-`/voice/practice/received.wav` (`answerReceivedCue` in `src/caller_stream.ts`:
-C6 for 70 ms, 30 ms of silence, G5 for 110 ms, 8 kHz mono, public and cached a
-day like the tone), so the caller hears their answer arrive instead of four to
-seven seconds of silence before the level; on a match it plays while the
-verifier scores. Scoring is speculative: the stream's `AnswerEndpointer`
-(`src/caller_stream.ts`) watches 20 ms frames and, when at least a second of
-speech (energy over both the line's noise floor plus 15 dB and 40 dB absolute)
-is followed by 700 ms of silence, sends the in-memory 8 kHz PCM so far (its last
-30 s, `MAX_VERIFY_SECONDS`, the verifier's limit) to `SPEAKER.verify` at once,
-storing the result in the row's `spec_` columns. Talking again makes that score
-stale, and the next end starts a fresh one; only the latest is kept (`spec_seq`
-orders them), and a take starts at most four, after which the stop scores the
-whole stream. A match
-marks the row `scoring` (with `heard_ms`) and stops the stream; the stream's
-stop event then uses the latest speculative score if the caller has not talked
-since it started, or else scores the whole stream as before, and writes back
-only the cosine and speech seconds, while `/voice/practice/result` waits up to
-10 seconds for them. A wrong phrase, silence, or repeat request clears the
-`spec_` columns, and a score landing later is dropped, so it is never used,
-spoken, or logged. Under 1.5 seconds of speech, or the verifier's
-`insufficient-audio`, earns another phrase; otherwise the caller hears "Strong
-voice match." (cosine at least `STRONG_MATCH_COSINE`, 0.7), "Voice matched."
-(`MATCH_COSINE`, 0.5), or "Voice not matched.", never the number. A short "stop",
-ten scored rounds (unjudged rounds do not count; twenty attempts in all), two
-silent rounds, or a verifier error ends practice and redirects
-to `/voice`, reconnecting the Voice Agent. Audio is never written anywhere; each
-round's row is deleted once spoken, and Call Activity keeps `practice.round`
-events for every round (`outcome`: `strong_match`, `match`, `no_match`,
-`not_enough_speech` with the score when the verifier gave one, `wrong_phrase`,
-`repeat_limit`, `silent`, or `unscored`; `cosine` and `speech_seconds` when available; on every
-round that waited for a score, `wait_ms`, `speculative`, and, when the
-speculative score was used, `head_start_ms`, from its start to `/heard`) plus
-`practice.started`, `practice.repeat`, `practice.ended`, and
-`practice.unavailable`.
-
-On every return to `/voice` (and on `practice.error`), practice writes
-`voice_calls.returned_from` as `{"flow": "practice", "outcome": <the
-practice.ended reason, "unavailable" with its reason, or "error">}`. The Voice
-Session reads and clears it when the Voice Agent reconnects, and `call_started`
-carries it as `returned_from`, so the Session Orchestrator knows how the flow it
-handed the call to ended. Outcome names only: never a level, score, or phrase.
-Re-enrollment does the same with `"flow": "reenrollment"` and its
-`reenrollment.result` outcome. Voice Donation ends the call, so it never
-returns. Apply `migrations/2026-11-15-returned-from.sql` remotely before
-deploying this:
-
-```bash
-npx wrangler d1 execute dogwalk --remote --file migrations/2026-11-15-returned-from.sql
-```
-
-## Identity Check (shadow mode)
-
-The Identity Check (DOMAIN.md) runs in `src/identity_check.ts` on the round engine
-of `src/challenge_rounds.ts`, so it has Challenge Practice's shape and rules:
-tone, phrase, answer, received cue, level; strict `phraseMatches` with hints;
-replays on request; speculative scoring from the endpointer; a wrong phrase is
-never voice evidence; too little speech earns another phrase without counting.
-Shadow mode means every outcome connects a Home caller as before; the record says
-what enforcement would have done.
-
-- **Home** (`/voice`, a caller whose number is an unexpired Home): once per Voice
-  Call (`voice_calls.identity` set means done; returning to `/voice` after
-  practice, Re-enrollment, or recovery skips it), `/voice` speaks "Dogwalk, for
-  <Handle>." and one challenge, while the Sandbox wakes in `waitUntil`
-  (`wakeSandbox`). Full instructions until `users.challenges_completed` reaches
-  `TERSE_AFTER` (3), then "Your sentence." The result speaks the level and
-  redirects to `/voice`, which dials the Voice Agent. Stop, two silences, a
-  verifier error, or four rounds without a judgment also connect.
-- **Name path** (`HOME_NAME_WINDOW_HOURS` in `wrangler.toml`, `"24"`; `"0"` or
-  unset turns it off). When another `voice_calls` row with this `user_id` (a Home
-  or Roaming-admitted call, from any phone) ended, or was last active, within the
-  window, `/voice` says "Dogwalk, for
-  <Handle>." and round 1 is a name round (`mode=name` in its webhook URLs): its
-  phrase is the Handle, hinted, and the Gather says "Say: this is <Handle>."
-  (a carrier phrase that lengthens the speech). The match needs only the Handle's
-  words in order, so "this is", "it's", or the bare Handle all match. A matched
-  name plays the received cue, scores like any challenge, and connects with no
-  level spoken and no second try, whatever the score or speech seconds;
-  `challenges_completed` does not move. A wrong name ("I didn't catch your
-  name."), silence, or a replay limit falls back to one sentence (round 2), led
-  by "Your sentence." or the full instructions per `TERSE_AFTER`. Escapes work
-  as from a sentence. The real verifier refuses under 3.5 s of audio or 1 s of
-  measured speech, so a bare Handle (production's first was 0.88 s) records
-  `not_enough_speech` with `insufficient-audio`; the refusal's measured `speech_seconds` is kept, and a
-  speculative refusal is never used over a score of the whole stream.
-- **Classification** (`/voice/identity/heard`, after the phrase check): two
-  adjacent Handle words that are a User's Handle start that User's challenges; an
-  Invite Code (three PGP words) goes straight to its readback, and a mention of an
-  invite to "Say your three invite words" (`/voice/claim`); "donate" redirects to
-  `/voice/donation`; "someone else" asks who (`/voice/identity/who`, one retry,
-  then a polite end). Naming the Handle being checked replays the sentence.
-- **Roaming** (`path=roaming`): three challenges against the named User's Voice
-  Reference, each level spoken, then "Calling as yourself from another phone is
-  coming soon" and a hangup; the caller is never admitted as that User. A named
-  User without a Voice Reference ends at once.
-- **Roaming admission** (`ROAMING_ADMISSION = "on"` in `wrangler.toml`; anything
-  else keeps the shadow behavior above, byte for byte). The unregistered greeting
-  asks for "your two-word Dogwalk name, or your three invite words", and
-  `/voice/claim` starts Roaming on a Handle (`startRoamingFromGreeting`) before
-  matching an Invite Code; a retry offers both. `startRoaming` first checks
-  `roaming_attempts` for a pause (3 failed attempts as the Handle, or 5 from the
-  number, in 24 hours; the caller hears which and the call ends with `outcome:
-  "paused"`), then claims the Handle in one statement: it records the attempt
-  unless another call's attempt on that Handle is in progress (its `voice_calls`
-  row has no `identity` and no `ended_at`, within 10 minutes), which ends the call
-  with `outcome: "busy"`; an attempt past those 10 minutes ends at its next result with `outcome: "expired"`, no failure and no admission. Only a call with a recorded attempt is enforced (a call
-  begun before the flag turned on stays shadow). The first `no_match` increments
-  `failures` and hangs up ("I can't let you in as <Handle> this time"); three
-  matches recheck the pause, then set `voice_calls.user_id`, mark `admitted_at`,
-  store `identity` with `admitted: true, shadow: false`, say "Welcome, <Handle>.",
-  and redirect to `/voice`, where `admittedRoamingUser` wins over the number's Home
-  (only `last_seen_at` is touched, never the Home). The User's next call not
-  admitted by Roaming, first calls included, speaks a counted notice after the
-  caller-ID clause and sets `noticed_at` once that Opening is sent. Rows older than
-  90 days are pruned when an attempt starts.
-- **Enrollment** (`path=enroll` on a Home call from a User without a Voice
-  Reference; `path=register` at the end of Registration, when the confirm webhook
-  carries an `AccountSid` and `SPEAKER` is bound): the shape first (`enroll`:
-  "One step first, about a minute: 5 short sentences ..."; `register`, before
-  the Handle: "Two steps left, about two minutes: your Dogwalk name, then 5
-  short sentences ..."), an explanation, then five
-  matched answers embedded with `SPEAKER.embed` (no level spoken; under 1.5 s of
-  speech earns another phrase), kept as transient `challenge_rounds.embedding`
-  until the end. "Two more." and "Last one." (`enrollmentMark`, also used by
-  Re-enrollment) follow the third and fourth collected answers, never a round.
-  The Voice Reference is the mean of the L2-normalized embeddings,
-  re-normalized, in the embedding space most answers share; fewer than three
-  stores nothing, and `ON CONFLICT DO NOTHING` never replaces an existing one.
-  Stop skips it until the next call.
-- **Invitee onboarding** (`src/invitations.ts`): when a readback matches an
-  Invitation, `invitations.onboarding_call_sid` records that call (and the
-  redemption rebinds it to the call that registered); Registration's
-  enrollment updates `enrollment_answers` per collected answer and
-  `enrollment_outcome` when the check concludes (`unavailable` when it cannot
-  start, `error` for a verifier or webhook error; a hangup leaves it NULL). Once that call has a terminal status, or the
-  invitee has a Voice Reference, the inviter's next VoiceSession attach puts one
-  sentence per invitee in `call_started.invitees` (`handle`,
-  `invited_days_ago`, `how_it_went`; Invitations from the last 14 days, not
-  revoked or hidden) and sets `onboarding_noticed` to that sentence once a model
-  step that read that `call_started` succeeds (`runOrchestrator`), so each change
-  is told once and a failed step leaves it for the next call. Apply
-  `migrations/2026-11-16-invitee-onboarding.sql` remotely before deploying
-  this (`npx wrangler d1 execute dogwalk --remote --file
-  migrations/2026-11-16-invitee-onboarding.sql`): the readback writes the new
-  columns, and a failed write is only logged, so an unmigrated database still
-  registers callers but tells inviters nothing.
-
-Without `SPEAKER` or an `AccountSid` (local dev, most tests), `/voice` records
-`identity` as `unavailable` and connects at once. An exception in an identity
-webhook, or in starting the check from `/voice`, records `error` and connects a
-Home path (Roaming and Registration paths hang up; a Registration whose
-enrollment cannot start still speaks the Handle). Webhook URLs carry `path`,
-`user`, progress, and `start` (the round before the path began, so a path entered
-mid-call gets its own round budget); Twilio signs them. A call's rounds, and with
-them any enrollment embeddings, are deleted whenever a path ends, on an error,
-and when the call's terminal status arrives.
-
-Call Activity (source `access`): `identity.started` (`path`, `user_id`, `terse`),
-with `mode` (`name` or `sentence`) on every Home record and round below (except
-`unavailable`, recorded before a mode is chosen),
-`identity.round` (`path`, `round`, `outcome`, `cosine` or for enrollment none,
-`speech_seconds`, `cold`, `wait_ms`, `speculative`, `head_start_ms`),
-`identity.repeat`, `identity.escape` (`to`), `identity.who`, `identity.result`
-(the stored record: `path`, `user_id`, `outcome`, `level`, `enforcement` of
-`admit`, `require_roaming`, `admit_roaming`, `deny`, or `undecided`, `shadow`),
-and `identity.error`. Never a transcript, phrase, embedding, or audio. The
-VoiceSession reads `voice_calls.identity` into `call_started` as `identity`
-(`via`, `mode`, `outcome`, `level`, `would_have`, `shadow`, `enrolled_now`) for the
-Session Orchestrator; the spoken Opening does not change.
-
-Apply `migrations/2026-11-13-identity-check.sql` remotely before deploying this
-(it recreates the transient `challenge_rounds` from `practice_rounds`, and adds
-`users.challenges_completed` and `voice_calls.identity`); run it while no practice
-or check is in progress:
-
-```bash
-npx wrangler d1 execute dogwalk --remote --file migrations/2026-11-13-identity-check.sql
-```
-
-## Re-enrollment
-
-A User asks the Voice Agent to re-enroll their voice (DOMAIN.md, Re-enrollment);
-its `start_reenrollment` tool leaves a `reenrollment` handoff, so
-`/voice/after-live` redirects to `/voice/reenrollment` (`src/reenrollment.ts`).
-Without a Voice Reference it says there is nothing to replace and returns to
-`/voice`; with one set in the last day (`REPLACE_INTERVAL_SECONDS`, from
-`enrolled_at`) it says the profile changes once a day (`too_soon`); without the `SPEAKER` binding it says it is unavailable. Otherwise it
-runs on the round engine of `src/challenge_rounds.ts`, with the Identity
-Check's streams and cues (`/voice/identity/stream`, `tone.wav`,
-`received.wav`) and its own Gather actions, `/voice/reenrollment/heard` and
-`/voice/reenrollment/result`, whose URLs carry `phase` (`check`, `enroll`, or `confirm`),
-`silent`, `judged`, `start`, and `ref`, a digest of the Voice Reference the check
-began against: if another call replaces it meanwhile, the next webhook ends this
-ritual unchanged (`lost_reference`).
-
-- **check:** `identity` rounds against the current reference, as many as
-  Roaming (`ROAMING_CHALLENGES`, 3), each at least `MATCH_COSINE`. A `no_match`
-  ends it at once ("Voice not matched. Your voice profile is unchanged."). This
-  is enforced regardless of shadow mode: it guards the credential itself.
-  Wrong phrases, repeats, and thin speech behave as in the Identity Check.
-  Eight rounds bound the phase.
-- **enroll:** `enrollment` rounds, as in first-call enrollment
-  (`ENROLL_ANSWERS`, 5; at least `MIN_ENROLL_ANSWERS`, 3, with 1.5 s of speech,
-  via `collectedAnswers` in `src/identity_check.ts`), starting after the check's
-  last round with their own budget of ten. A mean embedding in another
-  embedding space ends it unchanged (`discontinuous`); one with a cosine of at
-  least `MATCH_COSINE` to the old reference replaces it (`reenrolled`).
-- **confirm (Voice Transfer):** a lower cosine is a different voice. With all
-  five answers collected (fewer ends `enrollment_failed`), the caller hears what
-  the new voice gets, and one `identity` round against the **old** reference,
-  with a budget of four, decides: a match replaces it (`transferred`), anything
-  else leaves it unchanged.
-
-Every replacement's `UPDATE` is conditioned on the old embedding and on
-`enrolled_at` being over a day old, so a concurrent change is never overwritten,
-and it commits in one batch with a `reenrollment.replaced` Call Activity row
-(`outcome`), which the Opening's three-day profile notice reads and which lets a
-retried webhook after the commit report the replacement rather than
-`lost_round`.
-
-Every end (stop, two silent rounds, a verifier error, running out of rounds,
-too few answers) deletes the call's `challenge_rounds` and returns to `/voice`
-with "Your voice profile is unchanged." unless it was replaced. Call Activity,
-source `access`: `reenrollment.unavailable`, `reenrollment.started`,
-`reenrollment.round` (`phase`, `round`, `outcome`, `cosine` in the check,
-`speech_seconds`, `cold`, `wait_ms`, `speculative`, `head_start_ms`),
-`reenrollment.repeat`, `reenrollment.checked`, `reenrollment.transfer`
-(`answers`, `continuity`), `reenrollment.replaced`, `reenrollment.result`
-(`outcome`: `reenrolled`, `transferred`, `too_soon`, `failed`, `discontinuous`,
-`enrollment_failed`, `stopped`, `silent`, `unscored`, `undecided`,
-`lost_round`, or `lost_reference`), and `reenrollment.error`. Never a
-transcript, phrase, embedding, or audio. `voice_calls.identity` is untouched:
-it records how the call was admitted. The outcome also goes to
-`voice_calls.returned_from` for the reconnected Voice Agent's `call_started`
-(see Challenge Practice).
-
-Apply `migrations/2026-11-14-reenrollment.sql` remotely before deploying this (it
-rebuilds `call_handoffs` to allow `reenrollment`, copying any pending handoff):
-
-```bash
-npx wrangler d1 execute dogwalk --remote --file migrations/2026-11-14-reenrollment.sql
-```
-
-Apply `migrations/2026-11-20-retire-themes.sql` remotely after deploying the
-removal of Themes (it rebuilds `call_handoffs` without the retired `rejoin`
-action, copying any other pending handoff; applied first, it would refuse a
-rejoin the old code still sends):
-
-```bash
-npx wrangler d1 execute dogwalk --remote --file migrations/2026-11-20-retire-themes.sql
-```
-
-Roaming admission needs `roaming_attempts`; the table is written only while the
-flag is on, so the migration is safe to apply ahead of turning it on:
-
-```bash
-npx wrangler d1 execute dogwalk --remote --file migrations/2026-11-14-roaming-admission.sql
-```
-
-To turn admission on, set `ROAMING_ADMISSION = "on"` in `wrangler.toml` and
-deploy; set it back and deploy to return to shadow Roaming. Attempts already
-recorded keep pausing Handles and numbers only while the flag is on.
-
-## Verification
-
-The local smoke test runs a fake Daytona lifecycle and toolbox server:
-
-```bash
-npm run typecheck
-uv run --script smoke_test.py
-uv run --script voice_session_test.py
-uv run --script admin_test.py
-uv run --script ../sandbox_agent_gateway.py test
-node --experimental-strip-types challenge_phrases_test.ts
-node --experimental-strip-types voice_verify_test.ts
-node --experimental-strip-types endpointer_test.ts
-node --experimental-strip-types operator_content_test.ts
-node --experimental-strip-types invitations_match_test.ts
-```
-
-The local suites listen on 8787 (Worker), 8790-8792 (mocks), and 10229 (inspector).
-To run them in several worktrees at once, give each its own base, for example
-`DOGWALK_TEST_PORT_BASE=8800 uv run --script voice_session_test.py`; ports are
-the base, base+3 to base+5, and base+1442. Each worktree keeps its own local D1.
-
-The smoke test's Voice Donation checks use wrangler dev's local R2. A local D1
-created before `migrations/2026-11-11-call-handoff-donation.sql`,
-`migrations/2026-11-12-challenge-practice.sql`,
-`migrations/2026-11-12-speculative-scoring.sql`,
-`migrations/2026-11-12-spoken-pairing.sql`,
-`migrations/2026-11-13-identity-check.sql`,
-`migrations/2026-11-14-reenrollment.sql`,
-`migrations/2026-11-14-roaming-admission.sql`, or
-`migrations/2026-11-16-invitee-onboarding.sql` needs those files applied with
-`--local` once, since `schema.sql` only creates missing tables. The suites apply
-`migrations/2026-11-17-agent-activity.sql` themselves when `call_activity` still
-allows the `acp` source.
-
-The smoke test runs `wrangler dev -c wrangler.toml -c speaker_mock.toml`, so the
-`SPEAKER` binding reaches `speaker_mock.js`, whose answers follow from the audio
-streamed to it (Challenge Practice and Identity Check levels, short speech,
-verifier errors; its `embed` returns one fixed unit vector, so enrollment's
-reference is checkable). It
-gives wrangler a private dev registry (`WRANGLER_REGISTRY_PATH`), so another
-worktree's `wrangler dev` never binds to the mock.
-
-It checks registration, retry limits, the unregistered greeting, image and
-credential-free configuration, sandbox creation, immediate dialing while a
-Sandbox is provisioning or stopped (with a start request), recovery for a broken
-Sandbox, deletion recovery, the prewarm reaching the Durable Object, status
-execution, identity isolation, webhook signatures, and fail-closed admin access.
-
-`voice_session_test.py` runs mock OpenAI GPT-Live control, Daytona preview, and
-ACP endpoints around a local Worker, over two calls. It checks signed
-incoming-call correlation, client delegation, the first-call Opening, ACP
-connecting in the background (`agent_connecting`, fail-fast session tools,
-`agent_connected`), the Session Orchestrator loop against a mock Responses endpoint,
-Managed Session creation, asynchronous Prompt Turns, session inspection, the
-end-of-call welcome, a returning caller's composed Opening with caller-ID and
-since-last-call clauses, `session/resume` on reconnect with a cached preview
-URL, the keypad conventions and System Menu, browser
-pairing end to end (spoken code allocation, typed claim, single
-use, spoken acceptance by `accept_browser`, status and file reads over the browser socket, path
-confinement, refusal, and unpairing), and call termination without
-consuming provider traffic.
-
-## Front Door
-
-A registered caller talks first. `/voice` resolves the Sandbox once: a stopped,
-archived, or paused Sandbox gets a start request (not awaited); one being
-provisioned or replaced is left to provisioning; only `error`, `build_failed`,
-or `destroyed` goes to the TwiML recovery menu. Every other case dials the
-GPT-Live SIP URI immediately; there is no wake-up loop. Meanwhile `/voice`
-fires a `/prewarm` at the sandbox-keyed Durable Object (`ctx.waitUntil`), which
-starts connecting ACP before GPT-Live has even answered. Prewarm is idempotent
-and harmless beside an attached call.
-
-The Durable Object never makes the call wait for the Agent. On attach it speaks
-the Opening and keeps connecting ACP in the background with backoff for about three minutes (the preview URL fetch or the
-WebSocket upgrade fail until the Sandbox's gateway listens). The Daytona preview
-URL and token for the ACP port are cached in memory and Durable Object storage
-per Sandbox and refetched once whenever a connection through them fails. The
-Orchestrator gets `agent_connecting` with `call_started`, then `agent_connected` (with the
-session count) or `agent_unavailable`. Session tools that need the Agent fail
-fast with "the sandbox is still starting; try again after agent_connected", while
-`list_managed_sessions` and `inspect_managed_session` answer from the persisted
-projection. A dropped Agent Connection mid-call reconnects in the background
-instead of hanging up. When the OpenCode service the gateway started dies, the gateway reads
-cgroup v2 `memory.events` (its own cgroup and ancestors) to tell an OOM kill from another
-signal or exit, closes each `/events` WebSocket with 1011 and the reason as compact JSON
-`{reason, signal, exit_status, limit_bytes}`, and restarts the service with backoff
-(`../SANDBOX_AGENT_GATEWAY.md`); the Durable Object puts it in `failure`, `turn_failed`, and
-`agent_unavailable` (`agent_termination`, `failed_turns`). The gateway is baked
-into the image at `/opt/dogwalk/sandbox_agent_gateway.py`, so a change reaches
-a Sandbox through a new image (new Sandboxes only) or a back-patch:
-`uv run --script deploy.py --no-deploy --patch-sandboxes` lists which image-owned
-files (`IMAGE_FILES` in `build_sandbox_image.py`: gateway, OpenCode config,
-rules, plugin) differ in each managed Sandbox, and `--apply` writes them with
-backups, self-tests a patched gateway inside the Sandbox (restoring everything on
-failure), and stops the Sandbox so the next call boots them. It also installs
-OpenCode at the image's version when a Sandbox has another; other packages still need a
-new image. On reconnect, Managed Sessions are restored with
-`session/resume` when the Agent advertises `sessionCapabilities.resume` in
-`initialize`, otherwise `session/load`, always from the session's recorded
-directory (OpenCode rejects a reload from any other). A record without a
-directory, or one whose reload fails, is repaired from the session's `cwd` in
-`session/list` and retried once; the audit records
-`acp.session.directory_repaired`.
-
-The Opening is deterministic and costs no model call at connection:
-`<caller-ID clause> Dogwalk. <welcome line> Where to?` The caller-ID clause is
-"Verified." (STIR/SHAKEN A), "Partly verified." (B or C), "Caller ID failed
-verification.", or "Caller ID unverified." (missing or `No-TN-Validation`). The
-welcome line is `next_greeting`, written by one short Orchestrator-model call
-(`tool_choice: none`) when the previous call ended, plus "Since then, ..."
-clauses for Prompt Turns that stopped or failed, Permission Requests, and saved
-recordings while no call was attached, plus a few words if the last call ended
-abnormally; "Welcome back." is the fallback. A first call after Registration
-says "Dogwalk. Welcome! Your sandbox is being set up, which takes a minute or
-two." and the Orchestrator loads the `first-call-tour` skill.
+Local checks: `uv run --script cf_worker/vouches_test.py`, `node vouches_test.mjs` from `cf_worker/`, and the suites in `AGENTS.md`. Both integration suites use disposable local Worker storage.
 
 ## Keypad
 
@@ -849,7 +316,7 @@ default speech eagerness (`medium`). Both 1.2 and 1.1 use the same
 [plain-language delegation policy](https://developers.openai.com/api/docs/guides/live-prompting).
 The Session Orchestrator
 runs inside the Durable Object as a Responses API tool loop on
-`ORCHESTRATOR_MODEL` (default `gpt-6.1-sol`, `low` reasoning effort). It reads the
+`ORCHESTRATOR_MODEL` (default `gpt-6.3-astra`, `low` reasoning effort). It reads the
 call transcript up to each delegation's offset (each transcript delta once, with
 no wait: GPT-Live sends them before the delegation), plus a Continuation
 (`[continued <id>]`) when the caller keeps talking past the offset and no new
@@ -894,6 +361,19 @@ running compaction's anchor leaves that compaction nothing to cut.
 key, see OpenAI Keys and Budget) can point it at any compatible endpoint; the spend ledger
 prices only the models in `src/spend.ts`.
 
+[Astra's model card](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+lists a 1,050,000-token window, 922,000 maximum input and 128,000 maximum output.
+Dogwalk keeps its smaller 150,000-token backstop and 30,000-token hangup compaction
+threshold. Replay encrypted reasoning items with `store: false`. Leave
+[`reasoning.context`](https://developers.openai.com/api/docs/guides/reasoning)
+at the model default: the guide explicitly lists `all_turns` for Sol and GPT-5.6,
+without confirming that override for Astra.
+Standard text rates per million tokens (input, cached, 30-minute write, 12-hour
+write, output) are $8/$0.40/$10/$20/$40. Above 272,000 input tokens the
+[long-context rates](https://developers.openai.com/api/docs/pricing) apply to
+the entire request: $16/$0.80/$20/$40/$60. These rates cover Orchestrator,
+Memory and greeting requests. Agent costs come from OpenCode separately.
+
 Voice Agent Skills live in `voice_agent_skills/*.md`: frontmatter `name` and
 `description` (the trigger), an Orchestrator body, and an optional
 `## Voice Frontend guidance` section pushed through `session.instructions.append`
@@ -905,9 +385,7 @@ registering it in `src/voice_agent_skills.ts`. `platform-self-knowledge` embeds
 Audio goes to the caller as GPT-Live output fixtures. There are no event
 sounds: an event reaches the caller as speech, from the Orchestrator it wakes,
 or for a discarded recording the fixed line "Recording discarded." The only
-tones are the recording beep (`RECORDING_BEEP` in `src/audio.ts`) and the
-Identity Check's round tone and received cue, sine blips built by `sineBlips`
-in `src/caller_stream.ts`. `play_audio` renders a window of any Workspace audio or video file with
+tone is the recording beep (`RECORDING_BEEP` in `src/audio.ts`). `play_audio` renders a window of any Workspace audio or video file with
 `ffmpeg` in the Sandbox. `start_recording` mutes the Voice Frontend, buffers the
 caller audio GPT-Live reflects to the sideband, and saves a WAV under
 `recordings/` when the caller presses pound (star discards), after 20 s of
@@ -1131,7 +609,7 @@ bytes) with an encoder inlined in the page: byte mode, error correction level M,
 versions 1–10, drawn as SVG, dark on white whatever the page's colors. There is no QR form of an
 Access Element, so no minted access credential (a signed link, an SSH token, a
 pairing token) has a path into a code. The text itself is unchecked for secrecy:
-keeping a Pairing Code or Invitation words out of it rests on the Orchestrator
+keeping a Pairing Code or phone number out of it rests on the Orchestrator
 following the whiteboard skill (`../DOMAIN.md`, Whiteboard; Open Questions). `uv run --script cf_worker/qr_code_test.py` extracts the encoder,
 runs it in Node, and checks that an independent decoder (zxing-cpp) reads every
 version back, multibyte text included.

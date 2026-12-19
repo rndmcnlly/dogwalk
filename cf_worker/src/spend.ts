@@ -1,19 +1,18 @@
 // Spend accounting (issue #57): an estimate of what each architectural component costs, kept
 // in D1 so playtest.py and the Diagnostics Surface can total it without the OpenAI Platform,
-// and so the Opening can warn before the provider's hard budget refuses calls.
-//
-// Each component bills to its own OpenAI key in the Dogwalk project, which carries the hard
-// monthly limit (DOGWALK_MONTHLY_BUDGET_USD mirrors it). The ledger is an estimate: it prices
-// what the Worker sees, so the Platform remains the authority, and laptop probes (their own
-// key, same project) count against the limit without appearing here.
+// and so the Opening can warn about usage. The estimate never gates service.
+// Provider limits apply independently; direct use outside the Worker can escape the ledger.
 
 import type { Env } from "./types";
 
 export type SpendComponent = "voice_frontend" | "orchestrator" | "sandbox_agents" | "baseline";
 
-// USD per 1M tokens, Standard tier, short context, from openai.com/api/pricing (2026-11-13).
+// USD per 1M tokens, Standard tier. Astra and Terra checked 2026-12-18:
+// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+// https://developers.openai.com/api/docs/models/gpt-6.1-terra
 // A 30-minute cache write costs 1.25x input and a 12-hour write 2.5x; cached_tokens excludes writes.
 const TOKEN_PRICES: Record<string, { input: number; cached: number; output: number }> = {
+  "gpt-6.3-astra": { input: 8, cached: 0.4, output: 40 },
   "gpt-6.1-sol": { input: 2.0, cached: 0.1, output: 10.0 },
   "gpt-6.1-terra": { input: 1.0, cached: 0.05, output: 5.0 },
   "gpt-6-luna": { input: 0.1, cached: 0.01, output: 0.5 },
@@ -48,16 +47,20 @@ export function responseUsage(usage: unknown): Record<string, unknown> | null {
 
 // What one Responses API call cost, or null for a model with no known price.
 export function tokenCost(model: string, usage: Record<string, any> | null): number | null {
+  if (!usage) return null;
+  // Long-context pricing applies to the entire request, including cache reads and writes.
   const price = TOKEN_PRICES[model];
-  if (!price || !usage) return null;
+  if (!price) return null;
+  const long = ["gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-luna"].includes(model)
+    && count(usage.input_tokens) > 272_000;
   const details = usage.input_tokens_details ?? {};
   const cached = count(details.cached_tokens), writes = count(details.cache_write_tokens);
   const ttl = details.cache_write_tokens_details;
   // Without the lifetime split every write is priced as 30-minute, the default lifetime.
   const writeWeight = ttl ? 1.25 * count(ttl.ttl_30m_tokens) + 2.5 * count(ttl.ttl_12h_tokens) : 1.25 * writes;
   const ordinary = Math.max(0, count(usage.input_tokens) - cached - writes);
-  return (ordinary * price.input + cached * price.cached + writeWeight * price.input
-    + count(usage.output_tokens) * price.output) / 1_000_000;
+  return ((ordinary * price.input + cached * price.cached + writeWeight * price.input) * (long ? 2 : 1)
+    + count(usage.output_tokens) * price.output * (long ? 1.5 : 1)) / 1_000_000;
 }
 
 export function liveCost(seconds: number): number {

@@ -16,6 +16,7 @@ import type { Env } from "./types";
 
 export interface DaytonaSandbox {
   id: string;
+  name?: string;
   status: string;
   error?: string | null;
   toolbox_proxy_url?: string | null;
@@ -135,7 +136,12 @@ export async function restartSandbox(env: Env, id: string): Promise<void> {
   await daytonaFetch(env, `${sandboxPath(id)}/restart`, { method: "POST" });
 }
 
-/** Restart the wall-clock limit, so a call never inherits the end of the last one's. */
+/** Independent of the wall-clock limit. A preview socket alone is insufficient. */
+export async function resetIdleTimer(env: Env, id: string): Promise<void> {
+  await daytonaFetch(env, `${sandboxPath(id)}/reset-idle-timer`, { method: "POST" });
+}
+
+/** Re-anchor the 24-hour deadline without changing the idle policy. */
 export async function renewRunLimit(env: Env, id: string): Promise<void> {
   await daytonaFetch(env, `${sandboxPath(id)}/lifecycle-policy`, {
     method: "PATCH", body: JSON.stringify({ timeout_seconds: MAX_RUN_SECONDS }),

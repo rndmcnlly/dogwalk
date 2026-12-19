@@ -19,18 +19,7 @@ export interface Env {
   // Sandbox reaping (index.ts, reapSandboxes): days without a Voice Call, and dry-run or delete.
   SANDBOX_REAP_AGE_DAYS?: string;
   SANDBOX_REAP_MODE?: string;
-  // User reaping (index.ts, reapUsers): days without a Voice Call, and dry-run or reap.
-  USER_REAP_AGE_DAYS?: string;
-  USER_REAP_MODE?: string;
-  // The Registration cooldown (index.ts, registrationCooldown): hours before a number that
-  // registered a User can register another; "0" turns it off.
-  REGISTRATION_COOLDOWN_HOURS?: string;
-  // Roaming admission (identity_check.ts): "on" admits a caller who passes a named User's three
-  // Identity Challenges; anything else keeps Roaming in shadow mode.
-  ROAMING_ADMISSION?: string;
-  // The Home check's name path (identity_check.ts): hours since the User's last Voice Call within
-  // which a Home call asks for their Handle instead of a sentence; unset or not positive turns it off.
-  HOME_NAME_WINDOW_HOURS?: string;
+  GUEST_AGENT_SECRET?: string;
   OPENAI_PROJECT_ID: string;
   OPENAI_WEBHOOK_SECRET: string;
   OPENAI_LIVE_MODEL?: string;
@@ -48,24 +37,4 @@ export interface Env {
   // Producer identity stamped on observations (OTel service.version, deployment.environment.name).
   CF_VERSION_METADATA?: WorkerVersionMetadata;
   DEPLOYMENT_ENVIRONMENT?: string;
-  // The dogwalk-speaker Worker; absent in local dev and tests.
-  SPEAKER?: SpeakerVerifier;
-  // Private bucket of Voice Donation audio (voice_donation.ts); never holds operational audio.
-  RESEARCH_AUDIO?: R2Bucket;
-}
-
-// RPC surface of the speaker verification Worker (speaker_worker/worker.js).
-// Failures throw an Error whose message starts with a code: invalid-input,
-// insufficient-audio, incompatible-reference, busy, or inference-failed.
-export type SpeakerAudio = { audio: ArrayBuffer; format: "pcm_s16le"; sampleRate: number };
-export type SpeakerReference = { embedding: number[]; embeddingSpace: string };
-// Through a User's VoiceSession (voice_verify.ts, userSpeaker), embed and verify also report
-// cold: whether that request loaded the model.
-export interface SpeakerVerifier {
-  embed(input: SpeakerAudio): Promise<SpeakerReference & { audioSeconds: number; speechSeconds: number; cold?: boolean }>;
-  // Loads the model in the instance on this machine; cold is true when this call did the work.
-  warm(): Promise<{ cold: boolean }>;
-  verify(input: SpeakerAudio & { reference: SpeakerReference }): Promise<{
-    cosineSimilarity: number; embeddingSpace: string; audioSeconds: number; speechSeconds: number; cold?: boolean;
-  }>;
 }

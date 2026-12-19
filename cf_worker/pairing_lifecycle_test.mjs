@@ -8,7 +8,22 @@ import { stripTypeScriptTypes } from "node:module";
 import { ACCESS_COMPONENTS, boardElements, UPLOAD_LIMITS, uploadFolder } from "./src/board_images.ts";
 
 const source = readFileSync(new URL("src/voice_session.ts", import.meta.url), "utf8");
-const methods = ["pairRequest", "resolvePairingClaim", "cleanupVoice", "endPairingTimers", "grantAccess", "workspacePath"].map((name) => {
+test("production Responses defaults use Astra low and its supported default reasoning context", () => {
+  const endpoint = source.slice(source.indexOf("function orchestratorEndpoint("), source.indexOf("\n}", source.indexOf("function orchestratorEndpoint(")) + 2);
+  const start = source.indexOf("  private orchestratorRequestBody(");
+  const method = source.slice(start, source.indexOf("\n  }", start) + 4);
+  const code = stripTypeScriptTypes(`${endpoint}\nnew class {
+    env = {}; pinnedMemory() { return []; }
+    ${method}
+  }().orchestratorRequestBody([])`);
+  const body = vm.runInNewContext(code, { URL, ORCHESTRATOR_INSTRUCTIONS:"test", ORCHESTRATOR_TOOLS:[], isOpenAiHost: () => true });
+  assert.equal(body.model, "gpt-6.3-astra");
+  assert.equal(body.reasoning.effort, "low");
+  assert(!("context" in body.reasoning));
+  assert.equal(body.store, false);
+  assert(body.include.includes("reasoning.encrypted_content"));
+});
+const methods = ["pairRequest", "resolvePairingClaim", "cleanupVoice", "endPairingTimers", "grantAccess", "workspacePath", "revokeNumber"].map((name) => {
   const start = source.search(new RegExp("  private (?:async )?" + name + "\\("));
   const end = source.indexOf("\n  private ", start + 1);
   assert.ok(start >= 0 && end > start, name);
@@ -16,10 +31,10 @@ const methods = ["pairRequest", "resolvePairingClaim", "cleanupVoice", "endPairi
 });
 const code = stripTypeScriptTypes(`globalThis.Harness = class Harness { ${methods.join("\n")}\n};`);
 
-function harness(hash = async () => "ticket-hash", failDelete = false) {
+function harness(hash = async () => "ticket-hash", failDelete = false, fetch = null) {
   const pending = [], warnings = [], cleared = [], events = [];
   const context = vm.createContext({
-    Response, Date, WebSocket: { OPEN: 1 }, normalizeDisplayName: (input) => input.trim().toLowerCase(),
+    Response, Date, fetch, WebSocket: { OPEN: 1 }, normalizeDisplayName: (input) => input.trim().toLowerCase(),
     ACCESS_COMPONENTS, UPLOAD_LIMITS, uploadFolder, GATEWAY_PORT: 8765, isTakeoverPort: (port) => port === 7681 || port === 6080, DAEMON_PORTS: [2280, 2281, 22220], WORKSPACE_ROOT: "/home/daytona", errorMessage: (error) => error.message,
     newBrowserSecret: () => "ticket-secret", sha256Hex: hash,
     setTimeout: () => 7, clearTimeout: (id) => cleared.push(id),
@@ -49,6 +64,30 @@ function harness(hash = async () => "ticket-hash", failDelete = false) {
   return { session, pending, warnings, cleared, stored, events, get closed() { return closed; }, get saved() { return saved; } };
 }
 const request = () => new Request("https://voice-session/pair/claim", { method: "POST", headers: { "x-dogwalk-code-hash": "code-hash" } });
+
+test("loss of the last vouch closes live browser and voice, and retries a refused provider hangup after eviction", async () => {
+  const calls = [];
+  const h = harness(undefined, false, async url => {
+    calls.push(url);
+    return new Response(null, { status: calls.length === 1 ? 503 : 204 });
+  });
+  h.session.state.storage.transaction = callback => callback(h.session.state.storage);
+  h.stored.set("paired_browsers", [{ secretHash: "old" }]);
+  const closed = [];
+  h.session.state.getWebSockets = () => [{ close: () => closed.push("browser") }];
+  h.session.closeAgent = () => closed.push("agent");
+  h.session.queueGrantRevocations = async () => closed.push("grants");
+  assert.equal((await h.session.revokeNumber()).status, 503);
+  assert.equal(h.session.liveAttached, false);
+  assert(h.closed && h.stored.get("revoked") && !h.stored.has("paired_browsers"));
+  assert.deepEqual(closed, ["agent", "browser", "grants"]);
+  h.session.liveSessionId = null; // Durable storage alone must suffice.
+  assert.equal((await h.session.revokeNumber()).status, 204);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0], calls[1]);
+  assert(calls[1].endsWith("/live-1/hangup"));
+  assert(!h.stored.has("active_live_session"));
+});
 
 test("disconnect during the secret hash cannot install a stale waiting claim", async () => {
   let completeHash;

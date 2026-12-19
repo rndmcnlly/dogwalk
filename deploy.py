@@ -21,8 +21,8 @@ itself up to date with this checkout, so changing one rarely needs a new image o
 Sandbox. A persistent Sandbox keeps its disk across stop and start, and the gateway is the
 image entrypoint, so a patched Sandbox is stopped rather than paused, and the next call starts
 it on the patched files. Each differing file is backed up beside itself first; a gateway change
-must pass its own self-test inside the Sandbox or every file is restored. A dry run starts a
-sleeping Sandbox to read its files, then puts it back to sleep. Other packages need a new image.
+must pass its own self-test inside the Sandbox or every file is restored. A dry run skips
+sleeping Sandboxes and leaves running ones running. Other packages need a new image.
 
 A Worker deploy is refused unless wrangler.toml's DAYTONA_IMAGE is a ready Daytona image and
 its DAYTONA_AGENT_SECRET exists: a missing one would fail every new caller's Sandbox.
@@ -54,18 +54,33 @@ def daytona_client():
     return Daytona().v2
 
 
+def check_config(config, image_name, region):
+    if config["DAYTONA_IMAGE"] != image_name or config["DAYTONA_REGION"] != region:
+        sys.exit("refusing to deploy: build and select the current guest-capable image in its home region")
+    if config["DAYTONA_AGENT_SECRET"] != "DOGWALK_OPENAI_API_KEY":
+        sys.exit("refusing to deploy: unsupported root secret name")
+    guest = config.get("GUEST_AGENT_SECRET")
+    if guest != "DOGWALK_GUEST_OPENAI_API_KEY":
+        sys.exit("refusing to deploy: check dedicated guest secret")
+
+
 def check_provider() -> None:
     """Refuse a Worker deploy whose new Sandboxes could not be created."""
     from daytona.v2 import NotFoundError
+    from build_sandbox_image import DEFAULT_NAME, REGION
     with (ROOT / "cf_worker/wrangler.toml").open("rb") as file:
         config = tomllib.load(file)["vars"]
+    check_config(config, DEFAULT_NAME, REGION)
     daytona = daytona_client()
     try:
         image = daytona.images.get(config["DAYTONA_IMAGE"])
-        daytona.secrets.get(config["DAYTONA_AGENT_SECRET"])
+        root_secret = config["DAYTONA_AGENT_SECRET"]
+        guest_secret = config.get("GUEST_AGENT_SECRET")
+        for name in {root_secret, guest_secret} - {None}:
+            if list(daytona.secrets.get(name).allowed_domains or []) != ["api.openai.com"]:
+                sys.exit(f"refusing to deploy: {name} must be restricted to api.openai.com")
     except NotFoundError:
-        sys.exit(f"refusing to deploy: image {config['DAYTONA_IMAGE']!r} or secret "
-                 f"{config['DAYTONA_AGENT_SECRET']!r} does not exist. See build_sandbox_image.py and "
+        sys.exit("refusing to deploy: image or required root or guest secret missing. See build_sandbox_image.py and "
                  "cf_worker/README.md.")
     if image.status != "ready":
         sys.exit(f"refusing to deploy: image {image.name!r} is {image.status}")
@@ -83,14 +98,24 @@ def deploy() -> None:
     print(version[0].strip())
 
 
-def calls_in_progress() -> list[str]:
+def admin_read(path: str) -> list:
     password = subprocess.run(["security", "find-generic-password", "-a", "adam", "-s", "dogwalk-admin", "-w"],
                               capture_output=True, text=True, check=True).stdout.strip()
-    request = urllib.request.Request("https://dogwalk.tools/admin/api/calls?verbose=1&limit=5", headers={
+    request = urllib.request.Request("https://dogwalk.tools/admin/api/" + path, headers={
         "authorization": "Basic " + base64.b64encode(f"adam:{password}".encode()).decode(),
         "user-agent": "dogwalk-deploy/1"})
     with urllib.request.urlopen(request, timeout=30) as response:
-        return [c["call_sid"][:10] for c in json.load(response) if c["status"] in ("in-progress", "ringing", "queued")]
+        return json.load(response)
+
+
+def calls_in_progress() -> list[str]:
+    return [c["call_sid"][:10] for c in admin_read("calls?verbose=1&limit=50")
+            if c["status"] in ("in-progress", "ringing", "queued")]
+
+
+def active_ids() -> set[str]:
+    """Maintenance-eligible assignments only: no live call or protected Agent work."""
+    return set(admin_read("active-assignments"))
 
 
 def wait_for_no_call(wait_minutes: float) -> None:
@@ -104,18 +129,25 @@ def wait_for_no_call(wait_minutes: float) -> None:
 
 def managed_sandboxes():
     daytona = daytona_client()
-    page = daytona.search(labels={"dogwalk.dev/managed-by": "dogwalk"}, limit=200)
-    # The index lags a few seconds, so act on each Sandbox as it is now.
-    current = [daytona.get(found.id) for found in page.items]
-    return [s for s in current if s.state in ("started", "paused", "stopped")]
+    for identifier in active_ids():
+        sandbox = daytona.get(identifier)
+        if sandbox.id == identifier and sandbox.state in ("started", "paused", "stopped"):
+            yield sandbox
 
 
 def patch_sandbox(sandbox, apply: bool) -> bool:
     """Bring one Sandbox's image-owned files and OpenCode up to date; leaves it started. True when
     anything changed."""
-    from build_sandbox_image import IMAGE_FILES, OPENCODE_URL, OPENCODE_VERSION, SERVICE_CHECK
     if sandbox.state != "started":
+        if not apply:
+            print("skipping sleeping Sandbox in dry run")
+            return False
+        if sandbox.id not in active_ids():
+            return False
         sandbox.start(timeout=120)
+    if sandbox.id not in active_ids():
+        return False
+    from build_sandbox_image import IMAGE_FILES, OPENCODE_URL, OPENCODE_VERSION, SERVICE_CHECK
     stamp = time.strftime("%Y%m%d-%H%M%S")
 
     from daytona.v2 import FileNotFoundError
@@ -205,13 +237,18 @@ def patch_sandbox(sandbox, apply: bool) -> bool:
 def refresh(wait_minutes: float, patch: bool = False, apply: bool = False) -> None:
     wait_for_no_call(wait_minutes)
     for sandbox in managed_sandboxes():
+        if patch and not apply:
+            patch_sandbox(sandbox, False)
+            continue
         patched = False
         try:
             if patch:
                 patched = patch_sandbox(sandbox, apply)
         finally:
             sandbox.refresh_data()
-            if sandbox.state != "started":
+            if sandbox.id not in active_ids():
+                print("skipping busy or withdrawn assignment")
+            elif sandbox.state != "started":
                 print(f"sandbox {sandbox.id[:12]} is {sandbox.state}; the Durable Object is already free to reload")
             elif patched:
                 # Pausing would keep the old gateway in memory; only a start runs the patched one.
@@ -231,6 +268,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.apply and not args.patch_sandboxes:
         parser.error("--apply only applies to --patch-sandboxes")
+    if args.patch_sandboxes and not args.apply and not args.no_deploy:
+        parser.error("a patch dry run requires --no-deploy")
     if not args.no_deploy:
         check_provider()
         deploy()

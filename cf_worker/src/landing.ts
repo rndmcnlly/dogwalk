@@ -923,7 +923,7 @@ const WALK_TIPS: Record<string, [string, string]> = {
 // keys run in narrative order, which is also the keyboard's order through the scene.
 const DOC = "https://github.com/rndmcnlly/dogwalk/blob/main/";
 const WALK_TECH: Record<string, string> = {
-  you: `The Opening begins with whether your carrier verified the caller ID. A first call registers with a speakable Invite Code; today your registered phone number is your identity, and calling back from a different handset is an open problem. Keypad keys work with no model at all: <code>1</code> status, <code>0</code> repeat, <code>#</code> stop talking, <code>*</code> system menu. <a href="${DOC}AGENTS.md">Accessibility ethos</a>`,
+  you: `Dogwalk trusts caller ID. Ask an active caller to vouch for your number. Each number gets a separate workspace. Anyone presenting your number can use it.`,
   farm: `The ethos the whole design answers to: put the complexity in the infrastructure, not on the caller. The minimum equipment is a voice line, from a payphone, a borrowed handset, or a satellite phone; richer clients are welcome but never required. <a href="${DOC}AGENTS.md">Accessibility ethos</a>`,
   twilio: `An ordinary PSTN call into <a href="https://www.twilio.com/voice">Twilio</a>. A Cloudflare Worker validates the signed webhook, answers with TwiML, and starts the sandbox without waiting for it: the conversation begins while the sandbox wakes. <a href="${DOC}PSTN_CLOUDFLARE.md">Deployed architecture</a>`,
   voice: `OpenAI GPT-Live, reached over secure SIP: the <em>Voice Frontend</em>. It has no session tools; questions about work become a <em>Handoff</em> by client delegation, and it speaks the answer in its own words. <a href="${DOC}DOMAIN.md">Domain language</a>`,
@@ -935,7 +935,7 @@ const WALK_TECH: Record<string, string> = {
   gate: `<code>permission.asked</code>. Dogwalk presents the agent's own decisions (allow once, always allow what it would save, reject) and returns the one chosen. Pending requests live with the agent, not with Dogwalk: after a dropped connection they are read back, and one answered from another client (an OpenCode terminal, say) is dropped from what the walker presents.`,
   biscuit: `<em>Ready</em>: no Prompt Turn in progress. <code>close_managed_session</code> releases the Agent Session without deleting its history; <code>load_persisted_session</code> restores that history as a new Managed Session under a fresh Alias, which may be its old one.`,
   home: `Two stores, two lifecycles: OpenCode keeps Agent Session history in the durable sandbox filesystem, while the Durable Object keeps the Managed Session record. Closing is not deleting.`,
-  park: `A durable <a href="https://www.daytona.io/">Daytona</a> Sandbox from an immutable image, running the Agent Gateway and OpenCode. Dogwalk's policy: it pauses when idle, keeping its memory, and is cleared only after long disuse. Model keys arrive as Daytona Secret placeholders.`,
+  park: `A durable <a href="https://www.daytona.io/">Daytona</a> Sandbox runs the Agent Gateway and OpenCode. It pauses when idle, keeping its memory. Dogwalk may clear it after long disuse. Guests who lose their last Vouch path to the root lose their Workspace even after recent use. Model keys arrive as Daytona Secret placeholders.`,
   patch: `A <em>Workspace</em>: a directory in the sandbox where an Agent Session is rooted (its working directory). Sessions sharing one can edit the same files, so they can collide.`,
   notes: `<code>start_recording</code> captures your voice into <code>recordings/recording-&lt;time&gt;.wav</code> in the Workspace, voicemail style: <code>#</code> saves, <code>*</code> discards, and a long silence or the length limit also ends it. After that it is an ordinary file; what a dog does with it is an Assignment like any other.`,
   log: `Tool events stream up the leash (<code>session.tool.*</code>). Dogwalk keeps only the last few tool calls per session (kind, status, paths), never their output, and spoken beats never read it out. On disk, a command's output is whatever the agent chose to keep.`,
@@ -1190,7 +1190,7 @@ footer.site a{text-underline-offset:3px;text-decoration-color:var(--rule)}
 </main>
 
 <footer class="site">
-  <span>An open-source proof of concept, run by one operator.<br>Access is invite-only: a first call registers with an Invite Code.</span>
+  <span>An open-source proof of concept, run by one operator.<br>Ask an active caller to vouch for your number. Dogwalk trusts caller ID.</span>
   <span><a href="https://github.com/rndmcnlly/dogwalk">github.com/rndmcnlly/dogwalk</a><br><a href="/pair">Pair a browser</a></span>
 </footer>
 

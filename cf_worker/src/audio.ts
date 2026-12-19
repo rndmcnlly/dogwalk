@@ -2,7 +2,21 @@ import prompt_menu from "../menu_prompts/menu.pcm";
 import prompt_menu_restart_confirm from "../menu_prompts/menu_restart_confirm.pcm";
 import prompt_menu_restarting from "../menu_prompts/menu_restarting.pcm";
 import prompt_menu_back from "../menu_prompts/menu_back.pcm";
-import { sineBlips } from "./caller_stream";
+export interface Blip { hz: number; at: number; ms: number } // at and ms in milliseconds
+export function sineBlips(notes: Blip[], peak: number, rate: number): Int16Array {
+  const end = Math.max(...notes.map((note) => note.at + note.ms));
+  const samples = new Int16Array(Math.round(rate * end / 1000));
+  const fadeSamples = rate / 100;
+  for (const note of notes) {
+    const start = Math.round(rate * note.at / 1000), length = Math.round(rate * note.ms / 1000);
+    for (let i = 0; i < length; i++) {
+      const fade = Math.min(1, i / fadeSamples, (length - i) / fadeSamples);
+      samples[start + i] = Math.round(peak * fade * Math.sin(2 * Math.PI * note.hz * i / rate));
+    }
+  }
+  return samples;
+}
+
 
 // Waveform audio for GPT-Live output fixtures: raw mono PCM16LE at 24 kHz, at most 30 s,
 // base64-encoded. Tones are synthesized here; clips come from Sandbox WAV files.

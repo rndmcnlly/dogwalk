@@ -20,26 +20,16 @@ import {
   describeBrowser, describePlace, sha256Hex, splitCredential,
 } from "./pairing";
 import type { Env } from "./types";
-import {
-  findInviteCode, INVITATION_STATUS_SQL, noteEnrollmentOutcome, noteInviteHeard, redemptionStatements, registrationCoolingDown,
-  USABLE_FOR_PHONE_SQL,
-} from "./invitations";
+import { deleteRevokedSandboxes, disconnect, trackCreate } from "./vouches";
 import {
   ASLEEP_STATUSES, BROKEN_STATUSES, createSandbox, DaytonaApiError, type DaytonaSandbox, deleteSandbox, execute,
   FALLING_ASLEEP, findSandboxes, getSandbox, renewRunLimit, restartSandbox, startOnceAsleep, startSandbox, toolboxOf,
 } from "./daytona";
-import { availableHandles } from "./handles";
+
 import { FRONTEND_INSTRUCTIONS, VOICE, VoiceSession } from "./voice_session";
-import { handleVoiceVerify, warmSpeaker } from "./voice_verify";
-import { handlePracticeHeard, handlePracticeResult, handlePracticeStream, practiceReceived, practiceStreamStop, practiceTone, startPractice } from "./challenge_practice";
-import { noteReturn } from "./challenge_rounds";
-import { handleReenrollmentHeard, handleReenrollmentResult, reenrollmentStreamStop, startReenrollment } from "./reenrollment";
-import {
-  type Exits, handleIdentityHeard, handleIdentityResult, handleIdentityStream, handleIdentityWho, identityStreamStop, roamingAdmits,
-  startHomeCheck, startRegistrationEnrollment, startRoamingFromGreeting,
-} from "./identity_check";
+
 import { callSpend, spendSummary } from "./spend";
-import { asksToDonate, donationConsent, donationTone, handleDonationConsent, handleDonationRound, handleDonationStream } from "./voice_donation";
+
 export { VoiceSession };
 
 // --- env ----------------------------------------------------------------
@@ -84,11 +74,13 @@ async function twilioSignatureValid(
 
   // Twilio sends POST as application/x-www-form-urlencoded for /voice.
   // Clone before formData() consumes the body.
+  if (req.method === "POST" && req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/x-www-form-urlencoded") return { valid: false, url: signedUrl };
   const params: [string, string][] = [];
-  if (req.method === "POST" && req.headers.get("content-type")?.includes("application/x-www-form-urlencoded")) {
+  if (req.method === "POST") {
     const form = await req.clone().formData();
     for (const [k, v] of form.entries()) {
-      if (typeof v === "string") params.push([k, v]);
+      if (typeof v !== "string" || params.some(([name]) => name === k)) return { valid: false, url: signedUrl };
+      params.push([k, v]);
     }
   }
   params.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -240,12 +232,12 @@ async function openAiWebhookValid(req: Request, env: Env, body: string): Promise
   });
 }
 
-// --- ritual constants ---------------------------------------------------
+
 
 const MAX_ATTEMPTS = 3;
 const MENU_HINTS = ["status", "hang up"];
 
-/** D1 lookup result for an inbound caller. */
+
 /** Normalize ASR result: lowercase, remove punctuation, and split into tokens. */
 function normalizeSpeech(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -267,25 +259,12 @@ const attemptsFromRequest = (req: Request): number => {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
 };
 
-// Invite Codes this phone could redeem now; an Invitation bound to another number is not one.
-async function usableInviteCodes(env: Env, phone: string): Promise<{ code_words: string }[]> {
-  const now = Math.floor(Date.now() / 1000);
-  const candidates = await env.DB.prepare(
-    `SELECT i.code_words
-       FROM invite_codes i
-      WHERE ${USABLE_FOR_PHONE_SQL}
-      ORDER BY i.code_words`,
-  ).bind(now, phone).all<{ code_words: string }>();
-  return candidates.results ?? [];
-}
 
-// --- Agent Hosting ------------------------------------------------------
-
-/** A User as Access Control resolves one for a call: by Home today, by Identity Check later. */
+/** A User as Access Control resolves one for a call: by active caller ID. */
 interface User {
   id: number;
   identity_hash: string;
-  handle: string | null;
+  root: number;
 }
 
 interface SandboxAssignment {
@@ -297,37 +276,12 @@ interface SandboxAssignment {
   last_checked_at: number | null;
 }
 
-// An opaque, stable key for a new User's Durable Objects and provider label. It derives from
-// nothing, so re-homing or roaming never changes which Sandbox and history a User reaches.
-function newIdentityHash(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
+const USER_COLUMNS = "u.id, u.identity_hash, (u.id=(SELECT user_id FROM access_root)) AS root";
 
-const USER_COLUMNS = "u.id, u.identity_hash, u.handle";
-const HOME_TTL_SECONDS = 90 * 86400;
-
-/** The User whose unexpired Home this number is. */
-async function homeUser(env: Env, phone: string): Promise<User | null> {
-  return env.DB.prepare(
-    `SELECT ${USER_COLUMNS} FROM users u
-      WHERE u.home_phone = ? AND u.reaped_at IS NULL AND u.home_used_at > unixepoch() - ?`,
-  ).bind(phone, HOME_TTL_SECONDS).first<User>();
-}
-
-/** The User a Roaming caller was admitted as earlier in this Voice Call (identity_check.ts), whatever the number's Home. */
-async function admittedRoamingUser(env: Env, callSid: string): Promise<User | null> {
-  return env.DB.prepare(
-    `SELECT ${USER_COLUMNS} FROM voice_calls c JOIN users u ON u.id = c.user_id
-      WHERE c.call_sid = ? AND json_extract(c.identity, '$.admitted') = 1 AND u.reaped_at IS NULL`,
-  ).bind(callSid).first<User>();
-}
-
-/** The User this Voice Call was resolved to when it entered. */
-async function callUser(env: Env, callSid: string): Promise<User | null> {
-  return env.DB.prepare(
-    `SELECT ${USER_COLUMNS} FROM voice_calls c JOIN users u ON u.id = c.user_id
-      WHERE c.call_sid = ? AND u.reaped_at IS NULL`,
-  ).bind(callSid).first<User>();
+async function callUser(env: Env, callSid: string, phone: string | null = null, ended = false): Promise<User | null> {
+  return env.DB.prepare(`SELECT ${USER_COLUMNS} FROM voice_calls c JOIN active_users u ON u.id=c.user_id
+    WHERE c.call_sid=?1 AND c.phone_number=u.home_phone AND (?2 IS NULL OR c.phone_number=?2)
+      AND (?3 OR c.ended_at IS NULL)`).bind(callSid, phone, Number(ended)).first<User>();
 }
 
 async function getAssignment(env: Env, user: User): Promise<SandboxAssignment | null> {
@@ -346,7 +300,8 @@ async function updateAssignment(env: Env, user: User, sandbox: DaytonaSandbox, e
   const result = await env.DB.prepare(
     `UPDATE sandbox_assignments
         SET provider_id = ?, state = ?, error = ?, last_checked_at = ?
-      WHERE user_id = ? AND provider_id IS ?`,
+      WHERE user_id = ? AND provider_id IS ? AND user_id IN (SELECT id FROM active_users)
+        AND NOT EXISTS (SELECT 1 FROM sandbox_deletions WHERE provider_id=?)`,
   ).bind(
     sandbox.id,
     sandbox.status,
@@ -354,6 +309,7 @@ async function updateAssignment(env: Env, user: User, sandbox: DaytonaSandbox, e
     Math.floor(Date.now() / 1000),
     user.id,
     expected,
+    sandbox.id,
   ).run();
   return result.meta.changes === 1;
 }
@@ -363,7 +319,7 @@ async function ensureSandboxAssignment(env: Env, user: User): Promise<SandboxAss
   const now = Math.floor(Date.now() / 1000);
   const inserted = await env.DB.prepare(
     `INSERT OR IGNORE INTO sandbox_assignments (user_id, state, provisioning_started_at)
-     VALUES (?, 'provisioning', ?)`,
+     SELECT ?1, 'provisioning', ?2 WHERE EXISTS (SELECT 1 FROM active_users WHERE id=?1)`,
   ).bind(user.id, now).run();
   let assignment = await getAssignment(env, user);
   if (!assignment) throw new Error("sandbox assignment insert failed");
@@ -390,7 +346,11 @@ async function ensureSandboxAssignment(env: Env, user: User): Promise<SandboxAss
     throw new Error("multiple matching Daytona sandboxes");
   }
   if (discovered.length === 1) {
-    await updateAssignment(env, user, discovered[0], null);
+    const found = discovered[0];
+    if (await updateAssignment(env, user, found, null) && found.name) {
+      await env.DB.prepare("DELETE FROM pending_sandbox_creates WHERE user_id=? AND name=?")
+        .bind(user.id, found.name).run();
+    }
     return (await getAssignment(env, user))!;
   }
 
@@ -406,8 +366,24 @@ async function ensureSandboxAssignment(env: Env, user: User): Promise<SandboxAss
 
   if (!env.DAYTONA_IMAGE) throw new Error("Daytona image is not configured");
   const name = `dogwalk-${hash.slice(0, 12)}-${crypto.randomUUID().slice(0, 8)}`;
-  const sandbox = await createSandbox(env, name, `identity-v1:${hash}`);
-  await updateAssignment(env, user, sandbox, null);
+  const secret = user.root ? env.DAYTONA_AGENT_SECRET : env.GUEST_AGENT_SECRET;
+  if (!user.root && (!secret || secret === env.DAYTONA_AGENT_SECRET)) throw new Error("Guest provisioning is disabled");
+  await trackCreate(env.DB, user.id, name);
+  const sandbox = await createSandbox({ ...env, DAYTONA_AGENT_SECRET: secret }, name, `identity-v1:${hash}`);
+  if (!await updateAssignment(env, user, sandbox, null)) {
+    // A concurrent discovery may already have adopted this exact Sandbox.
+    if ((await getAssignment(env, user))?.provider_id !== sandbox.id) {
+      await env.DB.batch([
+        env.DB.prepare(`INSERT OR IGNORE INTO sandbox_deletions(provider_id,user_id,reaped_at,next_attempt_at,noticed_at,superseded)
+          SELECT ?,?,unixepoch(),unixepoch(),unixepoch(),1
+          WHERE NOT EXISTS (SELECT 1 FROM sandbox_assignments WHERE provider_id=?)`).bind(sandbox.id, user.id, sandbox.id),
+        env.DB.prepare("DELETE FROM pending_sandbox_creates WHERE name=? AND user_id=?").bind(name,user.id),
+      ]);
+      await deleteRevokedSandboxes(env);
+      throw new Error("Provisioning superseded");
+    }
+  }
+  await env.DB.prepare("DELETE FROM pending_sandbox_creates WHERE name=?").bind(name).run();
   return (await getAssignment(env, user))!;
 }
 
@@ -435,7 +411,7 @@ async function resolveSandbox(
     if (!(error instanceof DaytonaApiError) || error.status !== 404 || !replaceMissing) throw error;
     const cleared = await env.DB.prepare(
       `UPDATE sandbox_assignments
-          SET provider_id = NULL, state = 'missing', error = NULL,
+          SET provider_id = NULL, state = 'missing', error = NULL, work_until = 0,
               provisioning_started_at = 0, last_checked_at = ?
         WHERE user_id = ? AND provider_id = ?`,
     ).bind(now, user.id, assignment.provider_id).run();
@@ -500,7 +476,8 @@ async function reapSandboxes(env: Env): Promise<void> {
     `SELECT s.user_id, s.provider_id,
             COALESCE((SELECT MAX(c.started_at) FROM voice_calls c WHERE c.user_id = s.user_id), s.created_at) AS last_call_at
        FROM sandbox_assignments s
-      WHERE s.provider_id IS NOT NULL AND s.created_at < ?1 AND ${userIdleSince("s.user_id")}
+      WHERE s.user_id <> (SELECT user_id FROM access_root) AND s.provider_id IS NOT NULL AND s.created_at < ?1
+        AND s.work_until = 0 AND ${userIdleSince("s.user_id")}
       ORDER BY last_call_at LIMIT ?2`,
   ).bind(cutoff, SANDBOX_REAP_BATCH).all<ReapCandidate>();
   for (const candidate of results) {
@@ -514,7 +491,7 @@ async function reapSandboxes(env: Env): Promise<void> {
     }
     // Both statements see the same idleness: a call arriving now either blocks the reap or finds
     // the assignment already cleared and provisions fresh.
-    const reap = `user_id = ?2 AND provider_id = ?3 AND ${userIdleSince("?2")}`;
+    const reap = `user_id = ?2 AND provider_id = ?3 AND work_until = 0 AND ${userIdleSince("?2")}`;
     const [, cleared] = await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO sandbox_deletions (provider_id, user_id, reaped_at, next_attempt_at)
@@ -522,7 +499,7 @@ async function reapSandboxes(env: Env): Promise<void> {
       ).bind(cutoff, candidate.user_id, candidate.provider_id),
       env.DB.prepare(
         `UPDATE sandbox_assignments
-            SET provider_id = NULL, state = 'reaped', error = NULL, provisioning_started_at = 0, last_checked_at = unixepoch()
+            SET provider_id = NULL, state = 'reaped', error = NULL, work_until = 0, provisioning_started_at = 0, last_checked_at = unixepoch()
           WHERE ${reap}`,
       ).bind(cutoff, candidate.user_id, candidate.provider_id),
     ]);
@@ -542,7 +519,7 @@ interface SandboxDeletion {
 async function deleteReapedSandboxes(env: Env): Promise<void> {
   const { results } = await env.DB.prepare(
     `SELECT provider_id, user_id, attempts FROM sandbox_deletions
-      WHERE deleted_at IS NULL AND next_attempt_at <= unixepoch() ORDER BY next_attempt_at LIMIT ?`,
+      WHERE deleted_at IS NULL AND superseded=0 AND next_attempt_at <= unixepoch() ORDER BY next_attempt_at LIMIT ?`,
   ).bind(SANDBOX_DELETE_BATCH).all<SandboxDeletion>();
   for (const row of results) {
     const detail = { user_id: row.user_id, provider_id: row.provider_id };
@@ -575,21 +552,7 @@ async function deleteReapedSandboxes(env: Env): Promise<void> {
   }
 }
 
-// --- User reaping -------------------------------------------------------
-
-// Identity and Hosting Lifecycle (DOMAIN.md): a User is reaped once they have made no Voice Call
-// for USER_REAP_AGE_DAYS (365 by default), measured from voice_calls.user_id, since
-// users.last_seen_at moves only on Home calls. Anything but USER_REAP_MODE=reap is a dry run
-// that only audits user.reap.candidate.
-//
-// The same shape as Sandbox reaping. One transaction takes the identity out of service: every
-// statement rechecks idleness, so a call arriving now either blocks the whole reap or finds the
-// User gone. The Handle enters the renaming quarantine, the Home and Voice Reference go, any
-// Sandbox still assigned is reaped (the Sandbox pass deletes it), and reaped_at is set. Then,
-// in this pass and later ones until it succeeds, cleanup forgets the User: their Voice Session
-// storage (Memory, transcripts, archives) is wiped, and their words are stripped from the
-// diagnostic call records, keeping the timing. forgotten_at records that.
-const USER_REAP_BATCH = 10;
+// A disconnected User is inaccessible immediately. Retry teardown and erasure until both finish.
 const USER_FORGET_BATCH = 10;
 // Free text a diagnostic row can carry (speech, Agent text, session names, directories, provider
 // messages and bodies, a pairing's place and device); forgetting a User removes these keys from
@@ -598,97 +561,21 @@ const FORGOTTEN_TEXT_PATHS = ["content_text", "text", "alias", "previous", "dire
   "command", "place", "device", "display", "thoughts.tail"]
   .map((key) => `'$.${key}'`).join(", ");
 
-interface UserReapCandidate {
-  user_id: number;
-  identity_hash: string;
-  last_call_at: number;
-}
 
-async function reapUsers(env: Env): Promise<void> {
-  const days = Number(env.USER_REAP_AGE_DAYS ?? "365");
-  if (!Number.isFinite(days) || days < 1) {
-    console.error(`USER_REAP_AGE_DAYS must be at least 1; reaping skipped (${env.USER_REAP_AGE_DAYS})`);
-    return;
-  }
-  const mode = env.USER_REAP_MODE === "reap" ? "reap" : "dry-run";
-  const now = Math.floor(Date.now() / 1000);
-  const cutoff = now - Math.round(days * 86400);
-  const { results } = await env.DB.prepare(
-    `SELECT u.id AS user_id, u.identity_hash,
-            COALESCE((SELECT MAX(c.started_at) FROM voice_calls c WHERE c.user_id = u.id), u.registered_at) AS last_call_at
-       FROM users u
-      WHERE u.reaped_at IS NULL AND u.registered_at < ?1 AND ${userIdleSince("u.id")}
-      ORDER BY last_call_at LIMIT ?2`,
-  ).bind(cutoff, USER_REAP_BATCH).all<UserReapCandidate>();
-  // One User's failure holds back neither the others nor forgetting those already reaped.
-  for (const candidate of results) {
-    await reapUser(env, candidate, mode, now, cutoff).catch((error) => audit(env, "user.reap.failed", null, null, {
-      user_id: candidate.user_id, message: (error instanceof Error ? error.message : String(error)).slice(0, 200),
-    }));
-  }
-  if (mode === "reap") await forgetReapedUsers(env);
-}
-
-async function reapUser(env: Env, candidate: UserReapCandidate, mode: "reap" | "dry-run", now: number, cutoff: number): Promise<void> {
-  const detail = {
-    user_id: candidate.user_id, mode,
-    last_call_at: candidate.last_call_at, idle_days: Math.floor((now - candidate.last_call_at) / 86400),
-  };
-  if (mode === "dry-run") {
-    await audit(env, "user.reap.candidate", null, null, detail);
-    return;
-  }
-  // ?1 cutoff, ?2 User. The users UPDATE comes last: the statements before it read the Handle,
-  // Home, and identity it clears, and each repeats the same guard.
-  const live = `EXISTS (SELECT 1 FROM users WHERE id = ?2 AND reaped_at IS NULL AND ${userIdleSince("?2")})`;
-  const results = await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO retired_handles (handle, user_id, retired_at)
-       SELECT handle, id, unixepoch() FROM users WHERE id = ?2 AND handle IS NOT NULL AND ${live}
-       ON CONFLICT(handle) DO UPDATE SET user_id = excluded.user_id, retired_at = excluded.retired_at`,
-    ).bind(cutoff, candidate.user_id),
-    env.DB.prepare(`DELETE FROM voice_references WHERE user_id = ?2 AND ${live}`).bind(cutoff, candidate.user_id),
-    env.DB.prepare(
-      `DELETE FROM pairing_codes WHERE identity_hash = (SELECT identity_hash FROM users WHERE id = ?2) AND ${live}`,
-    ).bind(cutoff, candidate.user_id),
-    // A Sandbox the Sandbox pass has not reaped (paused, or stuck in conflict) has no one left
-    // who could want it: record it for deletion and let the assignment go, as that pass does.
-    env.DB.prepare(
-      `INSERT INTO sandbox_deletions (provider_id, user_id, reaped_at, next_attempt_at)
-       SELECT provider_id, user_id, unixepoch(), unixepoch() FROM sandbox_assignments
-        WHERE user_id = ?2 AND provider_id IS NOT NULL AND ${live}`,
-    ).bind(cutoff, candidate.user_id),
-    env.DB.prepare(
-      `UPDATE sandbox_assignments
-          SET provider_id = NULL, state = 'reaped', error = NULL, provisioning_started_at = 0, last_checked_at = unixepoch()
-        WHERE user_id = ?2 AND provider_id IS NOT NULL AND ${live}`,
-    ).bind(cutoff, candidate.user_id),
-    env.DB.prepare(
-      `UPDATE users SET handle = NULL, home_phone = NULL, home_used_at = NULL, reaped_at = unixepoch()
-        WHERE id = ?2 AND reaped_at IS NULL AND ${userIdleSince("?2")}`,
-    ).bind(cutoff, candidate.user_id),
-  ]);
-  const sandbox = results[4].meta.changes === 1;
-  if (results[5].meta.changes === 1) await audit(env, "user.reap.started", null, null, { ...detail, sandbox_reaped: sandbox });
-}
-
-// Forget reaped Users, the cleanup after the reap. Idempotent: a User whose wipe fails is tried
-// again by the next pass, and nothing reaches them meanwhile, since a new Registration always
-// mints a fresh identity_hash.
 async function forgetReapedUsers(env: Env): Promise<void> {
   const { results } = await env.DB.prepare(
-    "SELECT id, identity_hash FROM users WHERE reaped_at IS NOT NULL AND forgotten_at IS NULL ORDER BY reaped_at LIMIT ?",
+    `SELECT id, identity_hash FROM users WHERE reaped_at IS NOT NULL AND forgotten_at IS NULL
+      AND id NOT IN (SELECT id FROM archived_users) ORDER BY reaped_at LIMIT ?`,
   ).bind(USER_FORGET_BATCH).all<{ id: number; identity_hash: string }>();
   for (const user of results) {
     try {
+      await disconnect(env, user.identity_hash);
       const object = env.VOICE_SESSIONS.get(env.VOICE_SESSIONS.idFromName(user.identity_hash));
       const response = await object.fetch("https://voice-session/forget", { method: "POST" });
       if (!response.ok) throw new Error(`voice session ${response.status}: ${(await response.text()).slice(0, 200)}`);
-      // The User's calls, their Registration call (never linked to them), and Roaming attempts at
-      // their Handle that were not admitted (pruned after 90 days anyway).
+      // Never scrub a previous occupant's records by matching on phone number.
       const calls = `call_sid IN (SELECT call_sid FROM voice_calls WHERE user_id = ?1
-        UNION SELECT registered_call_sid FROM users WHERE id = ?1 AND registered_call_sid IS NOT NULL
-        UNION SELECT call_sid FROM roaming_attempts WHERE user_id = ?1)`;
+        UNION SELECT registered_call_sid FROM users WHERE id = ?1 AND registered_call_sid IS NOT NULL)`;
       const [activity, audits] = await env.DB.batch([
         env.DB.prepare(`UPDATE call_activity SET detail = json_remove(detail, ${FORGOTTEN_TEXT_PATHS})
                          WHERE ${calls} AND json_valid(detail)`).bind(user.id),
@@ -755,38 +642,23 @@ const jsonResponse = (value: unknown, status = 200, extra: Record<string, string
   headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
 });
 
-// The Diagnostics Surface lists a number that registered at least this many Users this many days.
-const BUSY_NUMBER_REGISTRATIONS = 3;
-const BUSY_NUMBER_DAYS = 30;
+
 
 async function diagnosticsSnapshot(env: Env, verbose: boolean): Promise<Record<string, unknown>> {
-  // One row per User (its Registration, Home, and Sandbox Assignment). Stable, non-capability
-  // diagnostic ids preserve graph identity when masked numbers collide or a Home is gone.
-  const registrationResult = await env.DB.prepare(
-    `SELECT 'user-' || u.id AS diagnostic_id, u.id AS user_id, u.handle, u.home_phone AS phone_number,
+
+  const [registrationResult, edges] = await env.DB.batch<Record<string, unknown>>([env.DB.prepare(
+    `SELECT 'user-' || u.id AS diagnostic_id, u.id AS user_id, u.home_phone AS phone_number,
             u.home_used_at, u.registered_at, u.last_seen_at, u.reaped_at, u.identity_hash,
             s.provider_id, s.state, s.error, s.created_at AS sandbox_created_at, s.last_checked_at,
-            EXISTS (SELECT 1 FROM voice_references vr WHERE vr.user_id = u.id) AS voice_enrolled
+            (u.id = (SELECT user_id FROM access_root)) AS root
        FROM users u
        LEFT JOIN sandbox_assignments s ON s.user_id = u.id
+      WHERE u.id NOT IN (SELECT id FROM archived_users)
       ORDER BY u.registered_at DESC`,
-  ).all<Record<string, unknown>>();
+  ), env.DB.prepare(`SELECT 'user-' || sponsor_id AS sponsor,
+    'user-' || recipient_id AS recipient, created_at FROM vouches ORDER BY created_at`)]);
   const registrations = registrationResult.results ?? [];
-  const invitationResult = await env.DB.prepare(
-    `SELECT 'invitation-' || v.rowid AS diagnostic_id, v.code_words,
-            'user-' || v.inviter_user_id AS inviter_id, inviter.handle AS inviter_handle,
-            CASE WHEN v.redeemed_by_user_id IS NULL THEN NULL ELSE 'user-' || v.redeemed_by_user_id END AS invitee_id,
-            invitee.handle AS invitee_handle, v.redeemed_from AS invitee_phone,
-            v.recipient_phone, v.recipient_confirmed_at,
-            v.redeemed_at, v.revoked_at, v.hidden_at, i.minted_at, i.expires_at,
-            invitee.registered_at, ${INVITATION_STATUS_SQL} AS status
-       FROM invitations v JOIN invite_codes i ON i.code_words = v.code_words
-       JOIN users inviter ON inviter.id = v.inviter_user_id
-       LEFT JOIN users invitee ON invitee.id = v.redeemed_by_user_id
-      ORDER BY i.minted_at DESC, v.code_words`,
-  ).all<Record<string, unknown>>();
-  const invitations = invitationResult.results ?? [];
-
+  const vouches = edges.results;
   await Promise.all(registrations.map(async (row) => {
     const providerId = row.provider_id;
     if (typeof providerId !== "string") return;
@@ -794,7 +666,7 @@ async function diagnosticsSnapshot(env: Env, verbose: boolean): Promise<Record<s
       const sandbox = await getSandbox(env, providerId);
       // Only while the assignment still names this Sandbox: a reap or replacement during the
       // read wins, and the snapshot keeps the row as it was read rather than a stale refresh.
-      const user = { id: Number(row.user_id), identity_hash: String(row.identity_hash), handle: null };
+      const user = { id: Number(row.user_id), identity_hash: String(row.identity_hash), root: Number(row.root) };
       if (!(await updateAssignment(env, user, sandbox, providerId))) return;
       row.state = sandbox.status;
       row.error = sandbox.error ?? null;
@@ -803,28 +675,19 @@ async function diagnosticsSnapshot(env: Env, verbose: boolean): Promise<Record<s
     }
   }));
 
-  // Numbers that registered several Users lately: no cap applies (a shared phone is first-class),
-  // so the operator watches for one phone minting Users beyond the Registration cooldown.
-  const busyResult = await env.DB.prepare(
-    `SELECT registered_from AS phone_number, COUNT(*) AS registrations, MAX(registered_at) AS last_registered_at
-       FROM users WHERE registered_from IS NOT NULL AND registered_at > unixepoch() - ?
-      GROUP BY registered_from HAVING COUNT(*) >= ? ORDER BY registrations DESC, last_registered_at DESC`,
-  ).bind(BUSY_NUMBER_DAYS * 86400, BUSY_NUMBER_REGISTRATIONS).all<Record<string, unknown>>();
-  const busyNumbers = busyResult.results ?? [];
-  const inviteSummary = await env.DB.prepare(
-    `SELECT COUNT(*) AS total,
-            SUM(CASE WHEN expires_at IS NOT NULL AND expires_at <= unixepoch() THEN 1 ELSE 0 END) AS expired,
-            SUM(CASE WHEN max_uses IS NULL THEN 1 ELSE 0 END) AS unlimited
-       FROM invite_codes`,
-  ).first<Record<string, number>>();
+
   const auditResult = await env.DB.prepare(
     `SELECT id, ts, event, phone_number, call_sid, detail
-       FROM audit_log ORDER BY id DESC LIMIT 100`,
+       FROM audit_log l WHERE NOT EXISTS (SELECT 1 FROM archived_users a
+         WHERE a.registered_call_sid=l.call_sid OR (a.home_phone=l.phone_number AND NOT EXISTS
+           (SELECT 1 FROM voice_calls c WHERE c.call_sid=l.call_sid AND c.user_id IS NOT NULL))
+            OR a.id=(SELECT user_id FROM voice_calls WHERE call_sid=l.call_sid))
+       ORDER BY id DESC LIMIT 100`,
   ).all<Record<string, unknown>>();
   const callResult = await env.DB.prepare(
     `SELECT call_sid, phone_number, status, started_at, last_activity_at,
             ended_at, duration_seconds
-       FROM voice_calls
+       FROM diagnostic_calls
       WHERE ended_at IS NULL AND last_activity_at > unixepoch() - 300
       ORDER BY started_at ASC LIMIT 10`,
   ).all<Record<string, unknown>>();
@@ -842,9 +705,7 @@ async function diagnosticsSnapshot(env: Env, verbose: boolean): Promise<Record<s
     generated_at: Math.floor(Date.now() / 1000),
     verbose,
     registrations,
-    invitations,
-    busy_numbers: busyNumbers,
-    invites: inviteSummary,
+    vouches,
     live_calls: liveCalls,
     // Totals only, no identifiers, so the redacted lens shows them too.
     spend: await spendSummary(env, 7).catch(() => null),
@@ -860,13 +721,7 @@ async function diagnosticsSnapshot(env: Env, verbose: boolean): Promise<Record<s
       identity_hash: undefined,
       error: row.error ? "operator attention required" : null,
     })),
-    busy_numbers: busyNumbers.map((row) => ({ ...row, phone_number: maskPhone(String(row.phone_number)) })),
-    invitations: invitations.map((row) => ({
-      ...row,
-      code_words: undefined,
-      recipient_phone: row.recipient_phone ? maskPhone(String(row.recipient_phone)) : null,
-      invitee_phone: row.invitee_phone ? maskPhone(String(row.invitee_phone)) : null,
-    })),
+
     live_calls: liveCalls.map((call, index) => ({
       ...call,
       phone_number: maskPhone(String(call.phone_number)),
@@ -946,7 +801,7 @@ async function otlpExport(env: Env, params: URLSearchParams, signal: "logs" | "t
   if (!/^CA[\w-]{1,78}$/.test(callSid) || !/^\d+$/.test(rawAfter) || !Number.isSafeInteger(after)) {
     return jsonResponse({ error: "valid call_sid and nonnegative integer after are required" }, 400);
   }
-  const call = await env.DB.prepare("SELECT call_sid, status, started_at, ended_at, trace_id, span_id FROM voice_calls WHERE call_sid = ?")
+  const call = await env.DB.prepare("SELECT call_sid, status, started_at, ended_at, trace_id, span_id FROM diagnostic_calls WHERE call_sid = ?")
     .bind(callSid).first<CallRow>();
   if (!call) return jsonResponse({ error: "unknown call" }, 404);
   if (signal === "logs") {
@@ -989,10 +844,18 @@ async function handleAdmin(req: Request, env: Env, pathname: string): Promise<Re
     if (env.ADMIN_PASSWORD) headers["www-authenticate"] = 'Basic realm="Dogwalk Diagnostics"';
     return new Response("unauthorized", { status: env.ADMIN_PASSWORD ? 401 : 403, headers });
   }
-  if (pathname === "/admin/api/voice-verify" || pathname === "/admin/api/voice-verify/health") {
-    return handleVoiceVerify(req, env, new URL(req.url), jsonResponse);
-  }
+
   if (req.method !== "GET") return new Response("method not allowed", { status: 405 });
+  if (pathname === "/admin/api/active-assignments") {
+    const rows = await env.DB.prepare(`SELECT s.provider_id FROM sandbox_assignments s
+      JOIN active_users u ON u.id=s.user_id WHERE s.provider_id IS NOT NULL
+      AND s.work_until = 0
+      AND NOT EXISTS (SELECT 1 FROM voice_calls c WHERE c.user_id=s.user_id
+        AND c.ended_at IS NULL AND c.started_at >= unixepoch() - ${CALL_IN_PROGRESS_SECONDS})
+      AND NOT EXISTS (SELECT 1 FROM sandbox_deletions d WHERE d.provider_id=s.provider_id)`)
+      .all<{provider_id:string}>();
+    return Response.json(rows.results.map(r => r.provider_id), { headers: { "cache-control": "no-store" } });
+  }
   if (pathname === "/admin/timing" || pathname === "/admin/timing/") {
     return new Response(OPERATOR_TIMING_HTML, { headers: {
       "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
@@ -1001,7 +864,7 @@ async function handleAdmin(req: Request, env: Env, pathname: string): Promise<Re
   }
   if (pathname === "/admin/api/timing/calls") {
     const calls = await env.DB.prepare(
-      "SELECT call_sid, phone_number, status, started_at, ended_at, duration_seconds FROM voice_calls ORDER BY started_at DESC, call_sid LIMIT 50",
+      "SELECT call_sid, phone_number, status, started_at, ended_at, duration_seconds FROM diagnostic_calls ORDER BY started_at DESC, call_sid LIMIT 50",
     ).all<{ call_sid: string; phone_number: string; status: string; started_at: number; ended_at: number | null; duration_seconds: number | null }>();
     return jsonResponse({ calls: calls.results.map(({ phone_number, ...call }) => ({ ...call, caller: maskPhone(phone_number) })), server_ms: Date.now() });
   }
@@ -1027,7 +890,7 @@ async function handleAdmin(req: Request, env: Env, pathname: string): Promise<Re
       return jsonResponse({ error: "valid call_sid and nonnegative integer after are required" }, 400);
     }
     const call = await env.DB.prepare(
-      "SELECT call_sid, phone_number, status, started_at, ended_at, duration_seconds FROM voice_calls WHERE call_sid = ?",
+      "SELECT call_sid, phone_number, status, started_at, ended_at, duration_seconds FROM diagnostic_calls WHERE call_sid = ?",
     ).bind(callSid).first<{ call_sid: string; phone_number: string; status: string; started_at: number; ended_at: number | null; duration_seconds: number | null }>();
     if (!call) return jsonResponse({ error: "unknown call" }, 404);
     // Cursor is insertion order, not event time: late-flushed observations can have
@@ -1060,7 +923,7 @@ async function handleAdmin(req: Request, env: Env, pathname: string): Promise<Re
     const limit = Math.min(20, Math.max(1, Number(new URL(req.url).searchParams.get("limit") ?? "5") || 5));
     const timing = new URL(req.url).searchParams.get("timing") === "1";
     const calls = await env.DB.prepare(
-      `SELECT call_sid, status, started_at, ended_at, duration_seconds FROM voice_calls ORDER BY started_at DESC LIMIT ?`,
+      `SELECT call_sid, status, started_at, ended_at, duration_seconds FROM diagnostic_calls ORDER BY started_at DESC LIMIT ?`,
     ).bind(limit).all<Record<string, unknown>>();
     const withActivity = await Promise.all(calls.results.map(async (call) => ({
       ...call,
@@ -1080,7 +943,7 @@ async function handleAdmin(req: Request, env: Env, pathname: string): Promise<Re
     if (!verbose) return new Response("conversations require verbose=1", { status: 400 });
     const assignments = await env.DB.prepare(
       // A forgotten User's Voice Session is wiped; reading it would only recreate empty keys.
-      "SELECT u.identity_hash FROM sandbox_assignments s JOIN users u ON u.id = s.user_id WHERE u.forgotten_at IS NULL",
+      "SELECT u.identity_hash FROM sandbox_assignments s JOIN active_users u ON u.id = s.user_id WHERE u.forgotten_at IS NULL",
     ).all<{ identity_hash: string }>();
     const conversations = await Promise.all(assignments.results.map(async ({ identity_hash }) => {
       const object = env.VOICE_SESSIONS.get(env.VOICE_SESSIONS.idFromName(identity_hash));
@@ -1130,7 +993,7 @@ async function handlePair(req: Request, env: Env, url: URL): Promise<Response> {
         .bind(PAIRING_MAX_ATTEMPTS),
     ]);
     const row = claims[1].results[0] as { identity_hash: string } | undefined;
-    if (!row) return jsonResponse({ error: "unknown or expired pairing code" }, 404);
+    if (!row || !await knownIdentity(env, row.identity_hash)) return jsonResponse({ error: "unknown or expired pairing code" }, 404);
     const cf = (req as Request & { cf?: { city?: unknown; region?: unknown; country?: unknown } }).cf;
     return voiceSessionFor(env, row.identity_hash).fetch("https://voice-session/pair/claim", {
       method: "POST",
@@ -1183,7 +1046,7 @@ async function handlePair(req: Request, env: Env, url: URL): Promise<Response> {
 // Only identities with a Sandbox Assignment get a VoiceSession; random ones never create objects.
 async function knownIdentity(env: Env, identity: string): Promise<boolean> {
   const row = await env.DB.prepare(
-    "SELECT 1 AS ok FROM users u JOIN sandbox_assignments s ON s.user_id = u.id WHERE u.identity_hash = ? AND u.reaped_at IS NULL",
+    "SELECT 1 AS ok FROM active_users u JOIN sandbox_assignments s ON s.user_id = u.id WHERE u.identity_hash = ? AND u.reaped_at IS NULL",
   ).bind(identity).first();
   return Boolean(row);
 }
@@ -1197,22 +1060,12 @@ function voiceSessionFor(env: Env, identity: string): DurableObjectStub {
 export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (event.cron === REAP_CRON) {
-      // Users first, so a Sandbox their reap let go of is deleted by this same pass. A failed
-      // User pass still lets the Sandbox pass run. Rethrown so the cron invocation records the
-      // failure, not just the log.
-      ctx.waitUntil((async () => {
-        const users = await reapUsers(env).then(() => null, (error) => {
-          console.error("user reaping failed", error);
-          return error;
-        });
-        await reapSandboxes(env).catch((error) => {
-          console.error("sandbox reaping failed", error);
-          throw error;
-        });
-        if (users) throw users;
-      })());
+      ctx.waitUntil(reapSandboxes(env));
       return;
     }
+    ctx.waitUntil(deleteRevokedSandboxes(env));
+    ctx.waitUntil(retryLiveHangups(env));
+    ctx.waitUntil(forgetReapedUsers(env));
     ctx.waitUntil(processTwilioJobs(env));
   },
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -1252,27 +1105,11 @@ export default {
     if (url.pathname === "/voice/recovery/confirm" && req.method === "POST") {
       return handleRecoveryConfirm(req, env);
     }
-    if (url.pathname === "/voice/claim" && req.method === "POST") {
-      return handleClaim(req, env, ctx);
-    }
-    if (url.pathname === "/voice/confirm" && req.method === "POST") {
-      return handleConfirm(req, env, ctx);
-    }
+
     if (url.pathname === "/voice/menu" && req.method === "POST") {
       return handleMenu(req, env);
     }
-    if (url.pathname.startsWith("/voice/donation")) {
-      return handleDonation(req, env, ctx, url);
-    }
-    if (url.pathname.startsWith("/voice/practice")) {
-      return handlePractice(req, env, ctx, url);
-    }
-    if (url.pathname.startsWith("/voice/identity")) {
-      return handleIdentity(req, env, ctx, url);
-    }
-    if (url.pathname.startsWith("/voice/reenrollment")) {
-      return handleReenrollment(req, env, ctx, url);
-    }
+
     if (url.pathname === "/voice/status" && req.method === "POST") {
       return handleCallStatus(req, env, ctx);
     }
@@ -1295,7 +1132,7 @@ async function handleVoice(req: Request, env: Env, ctx: ExecutionContext): Promi
   const form = await req.clone().formData();
   const from = normalizePhone(form.get("From"));
   const callSid = String(form.get("CallSid") ?? "");
-  if (!from) {
+  if (!from || !callSid) {
     return twiml(Say("Dogwalk could not verify this phone number. Goodbye.") + Hangup());
   }
 
@@ -1320,41 +1157,10 @@ async function handleVoice(req: Request, env: Env, ctx: ExecutionContext): Promi
     });
   }
 
-  // Caller ID selects the User whose Home this is, and the Identity Check (shadow mode,
-  // identity_check.ts) asks for evidence once per call: it is scored and reported but never
-  // withholds entry, so every Home caller still connects afterwards. A Roaming caller admitted
-  // earlier in the call returns here as the User they named; their Home is left alone.
-  const roaming = callSid ? await admittedRoamingUser(env, callSid) : null;
-  const user = roaming ?? await homeUser(env, from);
+  const user = await callUser(env, callSid, from);
   if (user) {
-    // The verifier's model load takes seconds; start it now, in the User's VoiceSession where
-    // their challenges are scored, so the Identity Challenge does not wait for it. Background
-    // only: TwiML never waits.
-    if (!roaming) warmSpeaker(env, ctx, user.identity_hash);
-    await env.DB.batch([
-      roaming
-        ? env.DB.prepare("UPDATE users SET last_seen_at = unixepoch() WHERE id = ?").bind(user.id)
-        : env.DB.prepare("UPDATE users SET last_seen_at = unixepoch(), home_used_at = unixepoch() WHERE id = ?").bind(user.id),
-      env.DB.prepare("UPDATE voice_calls SET user_id = ? WHERE call_sid = ?").bind(user.id, callSid),
-    ]);
-    await audit(env, "caller.registered", from, callSid, { user_id: user.id, via: roaming ? "roaming" : "home" });
-    const checked = await env.DB.prepare("SELECT identity IS NOT NULL AS done FROM voice_calls WHERE call_sid = ?")
-      .bind(callSid).first<{ done: number }>();
-    if (!checked?.done) {
-      const log = (event: string, detail: Record<string, unknown>) => audit(env, event, from, callSid, detail);
-      // Shadow mode never drops a Home caller: a check that cannot start is recorded, and the call connects.
-      const check = await startHomeCheck(env, ctx, new URL(req.url), form, user.id, log).catch(async (error) => {
-        await log("identity.error", { stage: "start", message: (error instanceof Error ? error.message : String(error)).slice(0, 200) });
-        await endIdentity(env, callSid).catch(() => {});
-        return null;
-      });
-      if (check) {
-        // The check runs while the Sandbox wakes; the connection after it reports a broken one.
-        ctx.waitUntil(wakeSandbox(env, ctx, user, from, callSid).catch((error) =>
-          audit(env, "sandbox.error", from, callSid, { message: String(error instanceof Error ? error.message : error).slice(0, 200) })));
-        return twiml(check);
-      }
-    }
+    await env.DB.prepare("UPDATE users SET last_seen_at=unixepoch(), home_used_at=unixepoch() WHERE id=?").bind(user.id).run();
+    await audit(env, "caller.admitted", from, callSid, { user_id: user.id });
     // Talk first: the caller reaches the Voice Agent at once while the Sandbox wakes in
     // parallel. Only a Sandbox the provider reports broken goes to deterministic recovery.
     try {
@@ -1370,16 +1176,8 @@ async function handleVoice(req: Request, env: Env, ctx: ExecutionContext): Promi
     }
   }
 
-  // Unregistered caller: begin the registration ritual, or with Roaming admission on, a User
-  // calling from another phone names their Handle (/voice/claim).
-  await audit(env, "claim.ritual.start", from, callSid, {});
-  const invites = await usableInviteCodes(env, from);
-  return twiml(GatherSpeech(
-    "This is Dogwalk, a voice line for supervising coding agents. " +
-      (roamingAdmits(env) ? "Say your two-word Dogwalk name, or your three invite words. " : "If you have an invite, say your three invite words now. ") +
-      "To donate voice samples for research, say donate.",
-    "/voice/claim", 1, [...invites.map((i) => i.code_words), "donate"],
-  ));
+  await audit(env, "caller.denied", from, callSid, {});
+  return twiml(Say("This number has no Dogwalk access. Ask someone with access to vouch for this number, then call again.") + Hangup());
 }
 
 // Start the User's Sandbox if it is stopped and the VoiceSession reaching its Agent, without
@@ -1430,7 +1228,7 @@ async function handleAfterLive(req: Request, env: Env, ctx: ExecutionContext): P
   const form = await req.clone().formData();
   const from = normalizePhone(form.get("From"));
   const callSid = String(form.get("CallSid") ?? "");
-  if (!from || !callSid) return twiml(Hangup());
+  if (!from || !callSid || !await callUser(env, callSid, from)) return twiml(Hangup());
   // Dial's result supplies an explicit parent/child relationship even if an
   // asynchronous SIP progress callback was lost. No SIP URI/capability is saved.
   if (form.get("DialCallSid")) {
@@ -1446,9 +1244,7 @@ async function handleAfterLive(req: Request, env: Env, ctx: ExecutionContext): P
   ).bind(callSid, from).first<{ action: string }>();
   await env.DB.prepare("DELETE FROM call_handoffs WHERE call_sid = ?").bind(callSid).run();
   if (handoff?.action === "hangup") return twiml(Hangup());
-  if (handoff?.action === "donation") return twiml(Redirect("/voice/donation"));
-  if (handoff?.action === "practice") return twiml(Redirect("/voice/practice"));
-  if (handoff?.action === "reenrollment") return twiml(Redirect("/voice/reenrollment"));
+
   if (handoff?.action === "recovery") return recoveryMenu("Recovery options. ");
   return recoveryMenu(await voiceRefusal(env, callSid) ?? "Voice dropped. ");
 }
@@ -1495,7 +1291,7 @@ async function handleRecovery(req: Request, env: Env): Promise<Response> {
   const from = normalizePhone(form.get("From"));
   const callSid = String(form.get("CallSid") ?? "");
   const digit = String(form.get("Digits") ?? "");
-  const user = from && callSid ? await callUser(env, callSid) : null;
+  const user = from && callSid ? await callUser(env, callSid, from) : null;
   if (!from || !user) return twiml(Hangup());
   if (digit === "9") return twiml(Hangup());
   if (digit === "1" || digit === "0") return twiml(Redirect("/voice"));
@@ -1527,7 +1323,7 @@ async function handleRecoveryConfirm(req: Request, env: Env): Promise<Response> 
   const form = await req.clone().formData();
   const from = normalizePhone(form.get("From"));
   const callSid = String(form.get("CallSid") ?? "");
-  const user = from && callSid ? await callUser(env, callSid) : null;
+  const user = from && callSid ? await callUser(env, callSid, from) : null;
   if (!from || String(form.get("Digits") ?? "") !== "3" || !user) {
     return recoveryMenu("Cancelled. ");
   }
@@ -1539,7 +1335,7 @@ async function handleRecoveryConfirm(req: Request, env: Env): Promise<Response> 
       if (!(error instanceof DaytonaApiError) || error.status !== 404) return recoveryMenu("Replacement failed. ");
     }
     await env.DB.prepare(
-      `UPDATE sandbox_assignments SET provider_id = NULL, state = 'missing', error = NULL,
+      `UPDATE sandbox_assignments SET provider_id = NULL, state = 'missing', error = NULL, work_until = 0,
          provisioning_started_at = 0, last_checked_at = unixepoch() WHERE user_id = ?`,
     ).bind(user.id).run();
     await audit(env, "sandbox.replacement.confirmed", from, callSid, {});
@@ -1632,15 +1428,26 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
     return new Response(null, { status: 204 });
   }
 
-  const attached = await object.fetch("https://voice-session/attach", { method: "POST", headers });
+  let attached: Response;
+  try {
+    if (!await callUser(env, context.callSid, caller.phone_number)) {
+      await queueLiveHangup(env, liveSessionId);
+      return new Response(null, { status: 204 });
+    }
+    attached = await object.fetch("https://voice-session/attach", { method: "POST", headers });
+  } catch (error) {
+    await queueLiveHangup(env, liveSessionId);
+    throw error;
+  }
   if (!attached.ok) {
-    await decideLiveCall(env, liveSessionId, "hangup");
+    await queueLiveHangup(env, liveSessionId);
     await audit(env, "voice.live.attach.failed", caller.phone_number, context.callSid, {
       status: attached.status,
       detail: (await attached.text()).slice(0, 200),
     });
     return new Response("sideband attach failed", { status: 500 });
   }
+  await clearLiveHangup(env, liveSessionId);
   await audit(env, "voice.live.accepted", caller.phone_number, context.callSid, { live_session_id: liveSessionId });
   return new Response(null, { status: 204 });
 }
@@ -1648,6 +1455,31 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
 // ok, or the provider's refusal: its HTTP status and error code (insufficient_quota when the
 // account is out of credit).
 interface LiveDecision { ok: boolean; status: number; code: string | null }
+
+async function queueLiveHangup(env: Env, id: string): Promise<void> {
+  await env.DB.prepare("INSERT OR IGNORE INTO pending_live_hangups(session_id) VALUES (?)").bind(id).run();
+  await attemptLiveHangup(env, id);
+}
+
+async function clearLiveHangup(env: Env, id: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM pending_live_hangups WHERE session_id=?").bind(id).run();
+}
+
+async function attemptLiveHangup(env: Env, id: string): Promise<void> {
+  // A redelivery can recover between cron listing the row and claiming it.
+  const claim = await env.DB.prepare(`UPDATE pending_live_hangups SET retry_at=unixepoch()+60
+    WHERE session_id=? AND retry_at<=unixepoch() RETURNING session_id`).bind(id).all();
+  if (!claim.results.length) return;
+  const result = await decideLiveCall(env, id, "hangup").catch(() => null);
+  if (result && (result.ok || result.status === 404 || result.status === 410))
+    await clearLiveHangup(env, id);
+}
+
+async function retryLiveHangups(env: Env): Promise<void> {
+  const rows = await env.DB.prepare(`SELECT session_id FROM pending_live_hangups
+    WHERE retry_at<=unixepoch() ORDER BY retry_at LIMIT 20`).all<{session_id:string}>();
+  await Promise.all(rows.results.map(row => attemptLiveHangup(env, row.session_id)));
+}
 
 async function decideLiveCall(
   env: Env,
@@ -1685,13 +1517,10 @@ async function recordCallStarted(env: Env, phone: string, callSid: string): Prom
   const context = newRootContext();
   await env.DB.prepare(
     `INSERT INTO voice_calls
-       (call_sid, phone_number, status, started_at, last_activity_at, trace_id, span_id)
-     VALUES (?, ?, 'in-progress', ?, ?, ?, ?)
-     ON CONFLICT(call_sid) DO UPDATE SET
-       phone_number = excluded.phone_number,
-       status = CASE WHEN voice_calls.ended_at IS NULL THEN 'in-progress' ELSE voice_calls.status END,
-       last_activity_at = excluded.last_activity_at`,
-  ).bind(callSid, phone, now, now, context.traceId, context.spanId).run();
+       (call_sid, phone_number, status, started_at, last_activity_at, trace_id, span_id, user_id)
+     VALUES (?1, ?2, 'in-progress', ?3, ?3, ?4, ?5, (SELECT id FROM active_users WHERE home_phone=?2))
+     ON CONFLICT(call_sid) DO NOTHING`,
+  ).bind(callSid, phone, now, context.traceId, context.spanId).run();
 }
 
 /** The Voice Call's recorded trace context as a `traceparent`, or none for older calls. */
@@ -1752,13 +1581,11 @@ async function handleCallStatus(req: Request, env: Env, ctx: ExecutionContext): 
   await audit(env, `call.${status}`, from, callSid, duration ? { duration } : {});
   deferTwilioObservation(env, ctx, form, callSid, receivedMs);
   if (terminal) {
-    // Rounds live only for the call: a hangup mid-ritual leaves no score or enrollment embedding behind.
-    await env.DB.prepare("DELETE FROM challenge_rounds WHERE call_sid = ?").bind(callSid).run()
-      .catch((error) => console.error("challenge round cleanup failed", error));
+
     // The telephone call is over: make sure the VoiceSession has noticed, even if the
     // GPT-Live sideband ended without telling it.
     try {
-      const user = await callUser(env, callSid);
+      const user = await callUser(env, callSid, from, true);
       if (user) {
         const object = env.VOICE_SESSIONS.get(env.VOICE_SESSIONS.idFromName(user.identity_hash));
         await object.fetch("https://voice-session/telephone-ended", {
@@ -1772,308 +1599,7 @@ async function handleCallStatus(req: Request, env: Env, ctx: ExecutionContext): 
   return new Response(null, { status: 204 });
 }
 
-// --- /voice/donation: Voice Donation (voice_donation.ts) ---------------
 
-// Open to any caller, registered or not; nothing here reads or writes a User. Call Activity
-// records that a donation happened on a call, while the Donation Session itself stays unlinked.
-async function handleDonation(req: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
-  if (url.pathname === "/voice/donation/tone.wav" && req.method === "GET") return donationTone();
-  const stream = /^\/voice\/donation\/stream\/([A-Za-z0-9._-]{1,300})$/.exec(url.pathname);
-  if (stream && req.method === "GET") {
-    const signed = (await twilioSignatureValid(req, env, "wss")).valid || (await twilioSignatureValid(req, env)).valid;
-    if (!signed) return new Response("forbidden", { status: 403 });
-    return handleDonationStream(req, env, ctx, stream[1]);
-  }
-  if (req.method !== "POST") return new Response("not found", { status: 404 });
-  if (!(await twilioSignatureValid(req, env)).valid) return new Response("forbidden", { status: 403 });
-  const form = await req.clone().formData();
-  const from = normalizePhone(form.get("From"));
-  const callSid = String(form.get("CallSid") ?? "");
-  const log = (event: string, detail: Record<string, unknown>) => audit(env, event, from, callSid || null, detail);
-  if (url.pathname === "/voice/donation") {
-    await log("donation.consent.asked", {});
-    return twiml(donationConsent());
-  }
-  try {
-    if (url.pathname === "/voice/donation/consent") return twiml(await handleDonationConsent(env, url, form, log));
-    if (url.pathname === "/voice/donation/round") return twiml(await handleDonationRound(env, url, form, log));
-  } catch (error) {
-    await log("donation.error", { message: (error instanceof Error ? error.message : String(error)).slice(0, 200) });
-    return twiml(Say("Voice donation stopped because of an error. Thank you. Goodbye.") + Hangup());
-  }
-  return new Response("not found", { status: 404 });
-}
-
-// --- /voice/practice: Challenge Practice (challenge_practice.ts) --------
-
-// The call's User practices against their own Voice Reference; every path ends back at /voice.
-async function handlePractice(req: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
-  if (url.pathname === "/voice/practice/tone.wav" && req.method === "GET") return practiceTone();
-  if (url.pathname === "/voice/practice/received.wav" && req.method === "GET") return practiceReceived();
-  const stream = /^\/voice\/practice\/stream\/([A-Za-z0-9._-]{1,300})$/.exec(url.pathname);
-  if (stream && req.method === "GET") {
-    const signed = (await twilioSignatureValid(req, env, "wss")).valid || (await twilioSignatureValid(req, env)).valid;
-    if (!signed) return new Response("forbidden", { status: 403 });
-    return handlePracticeStream(req, env, ctx, stream[1]);
-  }
-  if (req.method !== "POST") return new Response("not found", { status: 404 });
-  if (!(await twilioSignatureValid(req, env)).valid) return new Response("forbidden", { status: 403 });
-  const form = await req.clone().formData();
-  const from = normalizePhone(form.get("From"));
-  const callSid = String(form.get("CallSid") ?? "");
-  if (!from || !callSid) return twiml(Hangup());
-  const log = (event: string, detail: Record<string, unknown>) => audit(env, event, from, callSid, detail);
-  try {
-    if (url.pathname === "/voice/practice") return twiml(await startPractice(env, ctx, url, form, log));
-    if (url.pathname === "/voice/practice/heard") return twiml(await handlePracticeHeard(env, ctx, url, form, log));
-    if (url.pathname === "/voice/practice/result") return twiml(await handlePracticeResult(env, ctx, url, form, log));
-  } catch (error) {
-    await log("practice.error", { message: (error instanceof Error ? error.message : String(error)).slice(0, 200) });
-    await env.DB.prepare("DELETE FROM challenge_rounds WHERE call_sid = ?").bind(callSid).run().catch(() => {});
-    await noteReturn(env, callSid, "practice", "error");
-    // A failed round webhook still stops its stream, which would otherwise keep listening.
-    const stop = url.pathname === "/voice/practice/heard" ? practiceStreamStop(url) : "";
-    return twiml(stop + Say("Challenge practice stopped because of an error. Back to Dogwalk.") + Redirect("/voice"));
-  }
-  return new Response("not found", { status: 404 });
-}
-
-// --- /voice/reenrollment: Re-enrollment (reenrollment.ts) ----------------
-
-// The call's User replaces their Voice Reference after passing its check; every path ends back at
-// /voice. Its rounds stream to /voice/identity/stream, so only the Gather actions live here.
-async function handleReenrollment(req: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
-  if (req.method !== "POST") return new Response("not found", { status: 404 });
-  if (!(await twilioSignatureValid(req, env)).valid) return new Response("forbidden", { status: 403 });
-  const form = await req.clone().formData();
-  const from = normalizePhone(form.get("From"));
-  const callSid = String(form.get("CallSid") ?? "");
-  if (!from || !callSid) return twiml(Hangup());
-  const log = (event: string, detail: Record<string, unknown>) => audit(env, event, from, callSid, detail);
-  try {
-    if (url.pathname === "/voice/reenrollment") return twiml(await startReenrollment(env, ctx, url, form, log));
-    if (url.pathname === "/voice/reenrollment/heard") return twiml(await handleReenrollmentHeard(env, ctx, url, form, log));
-    if (url.pathname === "/voice/reenrollment/result") return twiml(await handleReenrollmentResult(env, ctx, url, form, log));
-  } catch (error) {
-    await log("reenrollment.error", { message: (error instanceof Error ? error.message : String(error)).slice(0, 200) });
-    // Collected embeddings go with the rounds. A failed round webhook still stops its stream.
-    await env.DB.prepare("DELETE FROM challenge_rounds WHERE call_sid = ?").bind(callSid).run().catch(() => {});
-    await noteReturn(env, callSid, "reenrollment", "error");
-    const stop = url.pathname === "/voice/reenrollment/heard" ? reenrollmentStreamStop(url) : "";
-    return twiml(stop + Say("Re-enrollment stopped because of an error. Your voice profile is unchanged. Back to Dogwalk.") + Redirect("/voice"));
-  }
-  return new Response("not found", { status: 404 });
-}
-
-// --- /voice/identity: the Identity Check (identity_check.ts) -------------
-
-// Before the Voice Agent: a Home call's check or first-call enrollment, Roaming's challenges
-// for a caller who names another Handle, and enrollment at the end of Registration.
-async function handleIdentity(req: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
-  if (url.pathname === "/voice/identity/tone.wav" && req.method === "GET") return practiceTone();
-  if (url.pathname === "/voice/identity/received.wav" && req.method === "GET") return practiceReceived();
-  const stream = /^\/voice\/identity\/stream\/([A-Za-z0-9._-]{1,300})$/.exec(url.pathname);
-  if (stream && req.method === "GET") {
-    const signed = (await twilioSignatureValid(req, env, "wss")).valid || (await twilioSignatureValid(req, env)).valid;
-    if (!signed) return new Response("forbidden", { status: 403 });
-    return handleIdentityStream(req, env, ctx, stream[1]);
-  }
-  if (req.method !== "POST") return new Response("not found", { status: 404 });
-  if (!(await twilioSignatureValid(req, env)).valid) return new Response("forbidden", { status: 403 });
-  const form = await req.clone().formData();
-  const from = normalizePhone(form.get("From"));
-  const callSid = String(form.get("CallSid") ?? "");
-  if (!from || !callSid) return twiml(Hangup());
-  const log = (event: string, detail: Record<string, unknown>) => audit(env, event, from, callSid, detail);
-  const exits: Exits = {
-    registration: (heard) => inviteTwiml(env, from, callSid, heard),
-    donation: () => {
-      ctx.waitUntil(audit(env, "donation.requested", from, callSid, { via: "identity check" }));
-      return Redirect("/voice/donation");
-    },
-  };
-  try {
-    if (url.pathname === "/voice/identity/heard") return twiml(await handleIdentityHeard(env, ctx, url, form, log, exits));
-    if (url.pathname === "/voice/identity/result") return twiml(await handleIdentityResult(env, ctx, url, form, log));
-    if (url.pathname === "/voice/identity/who") {
-      return twiml(await handleIdentityWho(env, ctx, url, form, log, exits, (await homeUser(env, from))?.id ?? null));
-    }
-  } catch (error) {
-    await log("identity.error", { message: (error instanceof Error ? error.message : String(error)).slice(0, 200) });
-    // Shadow mode: an error never keeps a Home caller out. A failed round webhook still stops its stream.
-    const stop = url.pathname === "/voice/identity/heard" ? identityStreamStop(url) : "";
-    await endIdentity(env, callSid).catch(() => {});
-    const path = url.searchParams.get("path");
-    // The inviter hears that Registration's enrollment could not finish, not that the invitee hung up.
-    const user = Number(url.searchParams.get("user"));
-    if (path === "register" && Number.isSafeInteger(user) && user > 0) {
-      await noteEnrollmentOutcome(env.DB, user, "error").catch(() => {});
-    }
-    if (path === "roaming" || path === "register" || url.pathname === "/voice/identity/who") {
-      return twiml(stop + Say("The voice check stopped because of an error. Goodbye.") + Hangup());
-    }
-    return twiml(stop + Say("The voice check stopped because of an error.") + Redirect("/voice"));
-  }
-  return new Response("not found", { status: 404 });
-}
-
-// An Identity Check that ended in an error: recorded as done (so /voice connects rather than
-// retrying it), and its rounds, enrollment embeddings included, deleted.
-async function endIdentity(env: Env, callSid: string): Promise<void> {
-  await env.DB.batch([
-    env.DB.prepare("UPDATE voice_calls SET identity = ? WHERE call_sid = ?")
-      .bind(JSON.stringify({ outcome: "error", enforcement: "undecided", shadow: true }), callSid),
-    env.DB.prepare("DELETE FROM challenge_rounds WHERE call_sid = ?").bind(callSid),
-  ]);
-}
-
-// --- /voice/claim: receive spoken words --------------------------------
-
-async function handleClaim(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const sig = await twilioSignatureValid(req, env);
-  if (!sig.valid) return new Response("forbidden", { status: 403 });
-  const form = await req.clone().formData();
-  const from = normalizePhone(form.get("From"));
-  const callSid = String(form.get("CallSid") ?? "");
-  if (!from) return twiml(Say("Dogwalk could not verify this phone number. Goodbye.") + Hangup());
-  const attempts = attemptsFromRequest(req);
-  const speechResult = String(form.get("SpeechResult") ?? "");
-  const confidence = Number(form.get("Confidence") ?? "0");
-
-  const spoken = normalizeSpeech(speechResult);
-  await audit(env, "claim.speech", from, callSid, {
-    attempts,
-    confidence,
-    wordCount: spoken.length,
-  });
-
-  if (spoken.length === 0) {
-    return retryOrHangup(env, from, callSid, attempts, "I did not hear anything. ");
-  }
-  if (asksToDonate(spoken)) {
-    await audit(env, "donation.requested", from, callSid, { via: "registration prompt" });
-    return twiml(Redirect("/voice/donation"));
-  }
-  // A Handle (two words, disjoint from the Invite Code vocabulary) starts Roaming when admission is on.
-  const log = (event: string, detail: Record<string, unknown>) => audit(env, event, from, callSid, detail);
-  const roaming = await startRoamingFromGreeting(env, ctx, new URL(req.url), form, spoken, log).catch(async (error) => {
-    await log("identity.error", { stage: "greeting", message: (error instanceof Error ? error.message : String(error)).slice(0, 200) });
-    return Say("The voice check stopped because of an error. Goodbye.") + Hangup();
-  });
-  if (roaming) return twiml(roaming);
-
-  const candidates = await usableInviteCodes(env, from);
-  const found = findInviteCode(spoken, candidates.map((c) => c.code_words));
-  // How it matched, or how close it came: never the words themselves.
-  await audit(env, "claim.match", from, callSid, found.code === null ? { how: "none", nearest: found.nearest } : { how: found.how });
-  const match = found.code;
-
-  if (!match) {
-    return retryOrHangup(
-      env,
-      from,
-      callSid,
-      attempts,
-      roamingAdmits(env) ? "I didn't recognize a Dogwalk name or invite words. " : "Those words don't match an invite. ",
-    );
-  }
-
-  return twiml(await inviteReadback(env, from, callSid, match, attempts));
-}
-
-// Read back and ask for confirmation. Stash the matched code in a D1 claim_attempt row so the
-// confirm step can pick it up by callSid. The PGPfone ritual: machine echoes what it heard,
-// caller confirms.
-async function inviteReadback(env: Env, from: string, callSid: string, match: string, attempts: number): Promise<string> {
-  // Before the readback, so a cooling-down phone never spends the words (bindClaim rechecks).
-  const cooldown = registrationCooldown(env);
-  if (await registrationCoolingDown(env.DB, from, cooldown.since)) {
-    await audit(env, "registration.cooldown", from, callSid, { stage: "readback" });
-    return cooldown.twiml;
-  }
-  await env.DB.prepare(
-    `INSERT OR REPLACE INTO claim_attempt (call_sid, phone_number, code_words, ts)
-     VALUES (?, ?, ?, ?)`,
-  )
-    .bind(callSid, from, match, Math.floor(Date.now() / 1000))
-    .run();
-  // An Invitation's words heard: how far its invitee gets is news for the inviter (invitations.ts).
-  await noteInviteHeard(env.DB, match, callSid).catch((error) => console.error("invitee onboarding note failed", error));
-  const readback = `I heard: ${match.split(" ").join(", ")}. Say yes to confirm, or again to retry.`;
-  return GatherSpeech(readback, "/voice/confirm", attempts, ["yes", "again"]);
-}
-
-// The Identity Check's way into Registration: an Invite Code heard there goes straight to its
-// readback; a mention of an invite asks for the words.
-async function inviteTwiml(env: Env, from: string, callSid: string, heard: string[]): Promise<string> {
-  await audit(env, "claim.ritual.start", from, callSid, { via: "identity check" });
-  const invites = await usableInviteCodes(env, from);
-  const found = findInviteCode(heard, invites.map((i) => i.code_words));
-  await audit(env, "claim.match", from, callSid, found.code === null ? { how: "none", nearest: found.nearest, via: "identity check" } : { how: found.how, via: "identity check" });
-  if (found.code !== null) return inviteReadback(env, from, callSid, found.code, 1);
-  return GatherSpeech("Say your three invite words.", "/voice/claim", 1, invites.map((i) => i.code_words));
-}
-
-// --- /voice/confirm: yes/retry on readback -----------------------------
-
-async function handleConfirm(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const sig = await twilioSignatureValid(req, env);
-  if (!sig.valid) return new Response("forbidden", { status: 403 });
-  const form = await req.clone().formData();
-  const from = normalizePhone(form.get("From"));
-  const callSid = String(form.get("CallSid") ?? "");
-  if (!from) return twiml(Say("Dogwalk could not verify this phone number. Goodbye.") + Hangup());
-  const attempts = attemptsFromRequest(req);
-  const speech = String(form.get("SpeechResult") ?? "");
-  const said = normalizeSpeech(speech)[0] ?? "";
-  const confidence = Number(form.get("Confidence") ?? "0");
-  await audit(env, "confirm.speech", from, callSid, { attempts, said, confidence });
-
-  // Look up the pending claim for this call.
-  const pending = await env.DB.prepare(
-    "SELECT code_words FROM claim_attempt WHERE call_sid = ? AND phone_number = ? AND ts > ?",
-  )
-    .bind(callSid, from, Math.floor(Date.now() / 1000) - 600)
-    .first<{ code_words: string }>();
-
-  if (!pending) {
-    // No pending claim; re-enter the ritual.
-    await audit(env, "confirm.no_pending", from, callSid, {});
-    const invites = await usableInviteCodes(env, from);
-    return twiml(GatherSpeech("Let's start over. Say your invite words.", "/voice/claim", 1, invites.map((i) => i.code_words)));
-  }
-
-  const affirmed = ["yes", "yeah", "yep", "correct", "confirm", "right", "yup", "affirmative"].includes(said);
-  const retry = ["again", "retry", "no", "nope", "replay", "repeat", "wrong"].includes(said);
-
-  if (affirmed) {
-    return bindClaim(env, ctx, req, form, from, callSid, pending.code_words);
-  }
-
-  if (retry || attempts >= MAX_ATTEMPTS) {
-    // Drop the pending claim attempt, return to the gather-words ritual.
-    await env.DB.prepare("DELETE FROM claim_attempt WHERE call_sid = ?")
-      .bind(callSid)
-      .run();
-    if (attempts >= MAX_ATTEMPTS) {
-      await audit(env, "confirm.max_attempts", from, callSid, {});
-      return twiml(Say("Too many attempts. Try again later. Goodbye.") + Hangup());
-    }
-    await audit(env, "confirm.retry", from, callSid, { attempts });
-    const invites = await usableInviteCodes(env, from);
-    return twiml(GatherSpeech("Let's try again. Say your invite words.", "/voice/claim", attempts + 1, invites.map((i) => i.code_words)));
-  }
-
-  // Unclear response: re-prompt the same readback.
-  return twiml(
-    GatherSpeech(
-      "I didn't catch that. Say yes to confirm, or again to retry.",
-      "/voice/confirm",
-      attempts + 1,
-      ["yes", "again"],
-    ),
-  );
-}
 
 // --- /voice/menu: warm sandbox commands --------------------------------
 
@@ -2114,7 +1640,7 @@ async function handleMenu(req: Request, env: Env): Promise<Response> {
   const form = await req.clone().formData();
   const from = normalizePhone(form.get("From"));
   const callSid = String(form.get("CallSid") ?? "");
-  const user = from && callSid ? await callUser(env, callSid) : null;
+  const user = from && callSid ? await callUser(env, callSid, from) : null;
   if (!from || !user) {
     return twiml(Say("Dogwalk could not verify this registration. Goodbye.") + Hangup());
   }
@@ -2150,110 +1676,6 @@ async function handleMenu(req: Request, env: Env): Promise<Response> {
   return twiml(GatherSpeech("Say status or hang up.", "/voice/menu", attempts + 1, MENU_HINTS));
 }
 
-// --- bind: register the caller's phone number ---------------------------
-
-async function bindClaim(
-  env: Env,
-  ctx: ExecutionContext,
-  req: Request,
-  form: FormData,
-  from: string,
-  callSid: string,
-  codeWords: string,
-): Promise<Response> {
-  const now = Math.floor(Date.now() / 1000);
-  // Expiry, uses, revocation, and a bound recipient are checked in the same transaction that
-  // registers the phone and records the Invitation's redeemer (invitations.ts).
-  const cooldown = registrationCooldown(env);
-  const clearPendingStatement = env.DB.prepare(
-    "DELETE FROM claim_attempt WHERE call_sid = ? AND phone_number = ?",
-  ).bind(callSid, from);
-  // A fresh Handle can collide with a taken one; the UNIQUE failure rolls the batch back.
-  let handle = "";
-  let results: D1Result[] = [];
-  for (let attempt = 0; attempt < 5 && !results.length; attempt++) {
-    [handle] = await availableHandles(env.DB, 1);
-    try {
-      results = await env.DB.batch([
-        ...redemptionStatements(env.DB, from, callSid, codeWords, now, handle, newIdentityHash(), cooldown.since),
-        clearPendingStatement,
-      ]);
-    } catch (error) {
-      if (!String(error).includes("UNIQUE")) throw error;
-    }
-  }
-  if (!results.length) throw new Error("could not choose an unused Handle");
-  const [registration, , , redeemed] = results;
-
-  if (registration.meta.changes === 0) {
-    if (await registrationCoolingDown(env.DB, from, cooldown.since)) {
-      await audit(env, "registration.cooldown", from, callSid, { stage: "confirm" });
-      return twiml(cooldown.twiml);
-    }
-    await audit(env, "registration.rejected", from, callSid, {});
-    return twiml(Say("That invite is no longer available. Goodbye.") + Hangup());
-  }
-
-  await audit(env, "registration.success", from, callSid, { invitation: redeemed.meta.changes > 0 });
-
-  // The Handle is how the User will name themselves from any other phone: say it twice. Then
-  // Registration enrolls the new User's Voice Reference (identity_check.ts), when it can, after
-  // saying what is left and how long it takes.
-  const named = `Your name on Dogwalk is ${handle}. Again: ${handle}. This phone is now your home.`;
-  const log = (event: string, detail: Record<string, unknown>) => audit(env, event, from, callSid, detail);
-  // The Registration is committed: an enrollment that cannot start still ends with the Handle spoken.
-  let enrollment: string | null = null;
-  let newUser: { id: number } | null = null;
-  try {
-    newUser = await env.DB.prepare("SELECT id FROM users WHERE handle = ? AND reaped_at IS NULL").bind(handle).first<{ id: number }>();
-    enrollment = newUser ? await startRegistrationEnrollment(env, ctx, new URL(req.url), form, newUser.id, log, named) : null;
-  } catch (error) {
-    await log("identity.error", { stage: "registration", message: (error instanceof Error ? error.message : String(error)).slice(0, 200) });
-    await env.DB.prepare("DELETE FROM challenge_rounds WHERE call_sid = ?").bind(callSid).run().catch(() => {});
-  }
-  // The inviter hears that enrollment could not run, rather than that the invitee hung up.
-  if (!enrollment && newUser) await noteEnrollmentOutcome(env.DB, newUser.id, "unavailable").catch(() => {});
-  return twiml(enrollment ?? Say(`Registered. ${named} Goodbye.`) + Hangup());
-}
-
-// --- helpers ------------------------------------------------------------
-
-// The Registration cooldown (Access Control): REGISTRATION_COOLDOWN_HOURS, 24 by default; "0"
-// turns it off. `since` is the cutoff a recent Registration from the same number must follow.
-function registrationCooldown(env: Env): { since: number; twiml: string } {
-  const configured = Number(env.REGISTRATION_COOLDOWN_HOURS ?? "24");
-  const hours = Number.isFinite(configured) && configured > 0 ? configured : 0;
-  const now = Math.floor(Date.now() / 1000);
-  return {
-    since: hours ? now - Math.round(hours * 3600) : now,
-    twiml: Say(`This phone already registered someone on Dogwalk in the last ${hours} hours, so it cannot register another yet. `
-      + "You can register from a different phone now, or call back later. Goodbye.") + Hangup(),
-  };
-}
-
-async function retryOrHangup(
-  env: Env,
-  from: string,
-  callSid: string,
-  attempts: number,
-  prefix: string,
-): Promise<Response> {
-  if (attempts >= MAX_ATTEMPTS) {
-    await audit(env, "claim.max_attempts", from, callSid, { attempts });
-    return twiml(Say("Too many attempts. Try again later. Goodbye.") + Hangup());
-  }
-  await audit(env, "claim.retry", from, callSid, { attempts });
-  const invites = await usableInviteCodes(env, from);
-  return twiml(
-    GatherSpeech(
-      // The greeting offered a Handle while Roaming admission is on, so a retry offers it too.
-      `${prefix}${roamingAdmits(env) ? "Say your two-word Dogwalk name, or your invite words." : "Say your invite words."}`,
-      "/voice/claim",
-      attempts + 1,
-      invites.map((i) => i.code_words),
-    ),
-  );
-}
 
 async function audit(
   env: Env,
@@ -2294,8 +1716,7 @@ function activityMetadata(event: string): {
 } {
   const source = event.startsWith("sandbox.") ? "hosting"
     : event.startsWith("menu.") ? "menu"
-    : event.startsWith("registration.") || event.startsWith("caller.") || event.startsWith("claim.") || event.startsWith("confirm.")
-      || event.startsWith("identity.") || event.startsWith("reenrollment.") ? "access"
+    : event.startsWith("caller.") ? "access"
     : event.startsWith("agent.") ? "agent"
     : "voice";
   const direction = event.endsWith(".speech") || event === "call.entered" || event.startsWith("call.")

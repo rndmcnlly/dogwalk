@@ -76,7 +76,7 @@ def deployments() -> list[dict] | None:
         return None
 
 
-# Masking: transcripts are Adam's conversations, and Invitations carry other people's numbers.
+# A Vouch includes someone else's phone number. Historical calls also need redaction.
 PHONE = re.compile(r"(?<![\w.])(?:\+[1-9]\d{7,14}|(?:\+?1[\s.-]?)?\(?[2-9]\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{4})(?!\w)")
 DIGIT = r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)"
 SPOKEN_DIGITS = re.compile(rf"\b(?:plus\s+)?(?:{DIGIT}[,\s]+){{6,}}{DIGIT}\b", re.IGNORECASE)
@@ -90,7 +90,7 @@ def mask_phone(match: re.Match) -> str:
 
 
 def invite_codes(context: list) -> set[str]:
-    """Invite Code words named in invitation tool arguments and results anywhere in the context."""
+    """Redact historical Invite Code words still present in retained transcripts."""
     codes, names = set(), {i.get("call_id"): i.get("name") for i in context if i.get("type") == "function_call"}
 
     def walk(value):
@@ -194,7 +194,7 @@ def pick_call(calls: list[dict], selector: str) -> dict:
 
 def call_bounds(conversation: dict, call: dict, calls: list[dict]) -> tuple[int, int]:
     """This call's part of the cross-call Orchestrator context, as (start, end) indices. Each voice
-    session (a return from Challenge Practice or Re-enrollment starts one) adds a mark, so a call spans its marks up to another call's."""
+    session (a reconnect starts one) adds a mark, so a call spans its marks up to another call's."""
     context, marks = conversation.get("orchestrator_context", []), conversation.get("call_marks", [])
     own = [i for i, mark in enumerate(marks) if mark["call_sid"] == call["call_sid"]]
     if own:
@@ -277,7 +277,7 @@ def orchestrator_lines(items: list) -> list[str]:
 
 
 def boundary_lines(items: list) -> list[str]:
-    """Phone numbers must never cross into Agent prompts or steering (DOMAIN.md, Invitation)."""
+    """Phone numbers must never cross into Agent prompts or steering (DOMAIN.md, Vouch)."""
     prompts = [loads(i.get("arguments")) for i in items
                if i.get("type") == "function_call" and i.get("name") in ("begin_prompt_turn", "steer_prompt_turn")]
     out = []
@@ -414,19 +414,7 @@ def reminder_lines(conversation: dict, call: dict, bounds: tuple[int, int], depl
     if not conversation.get("memory") and (conversation.get("context_tokens") or 0) > 60000:
         out.append(f"no Memory at {conversation.get('context_tokens')} context tokens: compact_context never ran; "
                    "read conversations memory, memory_versions, context_archives")
-    latest = {}
-    for item in items:
-        if item.get("type") == "function_call_output":
-            for view in [loads(item.get("output")), *loads(item.get("output")).get("invitations", [])]:
-                if isinstance(view, dict) and isinstance(view.get("words"), str) and "status" in view:
-                    latest[view["words"]] = view["status"]
-                if isinstance(view, dict) and isinstance(view.get("invitation"), dict):
-                    inner = view["invitation"]
-                    if isinstance(inner.get("words"), str):
-                        latest[inner["words"]] = inner.get("status")
-    if active := [w for w, status in latest.items() if status == "active"]:
-        out.append(f"{len(active)} invitation(s) last reported active ({', '.join(active)}): a live code can still "
-                   "register someone; confirm with the caller or list_invitations")
+
     # 2026-11-08: "unknown component Image" came from a paired tab loaded before the deploy.
     for kind, body in events:
         if kind == "whiteboard_error" and "unknown component" in body:

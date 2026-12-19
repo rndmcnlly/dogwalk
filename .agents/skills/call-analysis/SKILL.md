@@ -1,11 +1,11 @@
 ---
 name: call-analysis
-description: Pull, review, or analyze a Dogwalk call or playtest: transcripts, Orchestrator behavior, Progress Beats, Memory, pairing, whiteboard, invitations, Agent errors, deploy timing, "what happened on that call". Use before writing any ad hoc curl or Python against the Diagnostics API.
+description: Pull, review, or analyze a Dogwalk call or playtest: transcripts, Orchestrator behavior, Progress Beats, Memory, pairing, whiteboard, vouches, Agent errors, deploy timing, "what happened on that call". Use before writing any ad hoc curl or Python against the Diagnostics API.
 ---
 
 # Call analysis
 
-Review Dogwalk calls from data, not from impressions. Read `DOMAIN.md` for terms (Memory, Progress Beat, Bid, Paired Browser, Whiteboard, Invitation).
+Review Dogwalk calls from data, not from impressions. Read `DOMAIN.md` for terms (Memory, Progress Beat, Bid, Paired Browser, Whiteboard, Vouch).
 
 ## Start with the CLI
 
@@ -56,11 +56,11 @@ Keep `playtest.py` small; this skill carries the checklist as prose.
 - **Keepalive and endings:** close reasons; an end near 900 s or `voice end not observed` (Reminders); transcripts saved per voice session.
 - **Sandbox reaping:** a call whose `since_last_call.sandbox_reaped` is true should open with the cleared-sandbox clause instead of the old welcome, exactly once per reap, and the Orchestrator should not offer the Memory's old sessions or files as still there. Reaping itself happens outside calls: `sandbox.reap.candidate`, `sandbox.reap.started`, `sandbox.reaped`, `sandbox.reap.failed`, and `sandbox.reap.stuck` live only in `audit_log`, and unconfirmed deletions in `sandbox_deletions` (README, Sandbox Reaping).
 - **User reaping:** a reaped User's calls keep their timing but not their words: once `users.forgotten_at` is set, `content_text`, beat `text`, aliases, directories, and error messages are gone from those calls' `call_activity` and `audit_log` details, and their Memory and transcripts are gone from the VoiceSession. Missing text on such a call is expected, not a capture bug. `user.reap.candidate`, `user.reap.started`, `user.forgotten`, and `user.forget.failed` live only in `audit_log` (README, User Reaping).
-- **Identity Check (shadow):** `identity.started`, `identity.round`, `identity.escape`, `identity.who`, `identity.result` (source `access`). Read `identity.result.enforcement` (what enforcing would have done) against what happened: in shadow mode every Home path connects, so a `require_roaming` or `undecided` followed by a normal call is correct, while a Home caller hung up by the check is a defect. A `roaming` path always ends the call; check that `voice_calls.user_id` stayed the Home User. Check that the call's `call_started` carries `identity` and that the Orchestrator did not recite it or a level unasked. Enrollment rounds log no cosine; `identity.result` says `enrolled` with the answer count, or `enrollment_failed`. Per-round voice evidence (`cosine`, `speech_seconds`, `cold`, `wait_ms`, `speculative`) belongs to the `voice-research` skill.
+- **Access:** check signed caller admission or denial and the caller’s own Vouch changes. Do not disclose numbers.
 - **Memory:** whether `compact_context` ran, what the Memory kept, what is missing; `orchestrator.compaction` with `at_hangup` (archive reason `hangup compaction`) is Dogwalk compacting a call that ended above 30k tokens, so the next call's first user message should follow an empty context, and its Opening and answers should still know the loose ends (if not, the Memory writer dropped them); `context_tokens` against the 150k backstop; `orchestrator.context.trimmed` means the backstop cut without the Orchestrator's say.
 - **Pairing:** `pairing.started` to `claimed` to `accepted` or `refused` (or `unclaimed`); `browser_connected` events. Since #59 the caller's spoken yes is the confirmation: check that a `pairing_claimed` event led the Orchestrator to name the browser and place and ask, and that `accept_browser` followed an actual yes in the transcript (a model accepting unasked is the risk this check watches, not a boundary).
 - **Whiteboard and images:** `draw_on_whiteboard` program components and `Image(path, ...)` paths (Workspace-relative), `whiteboard_error` and whether the Orchestrator redrew honestly, `whiteboard.answered`; for an `Upload(folder)`, whether the Orchestrator said what arrived after the `last` file, reported each `whiteboard.upload_failed`, and told an Agent only when the caller wanted it. For a `QrCode(text, label)`: the text is a public URL or plain text the Orchestrator already had (never a pairing code, an Invitation code, or anything it was told is secret), the label says what the code opens, and the Orchestrator said aloud what it opens rather than reading out the text.
-- **Invitations:** at most 3 active; a recipient bound only after a confirmed readback; flag any code left active (Reminders); keep numbers and words masked.
+- **Vouches:** verify a direct request, spoken number and consequences in the transcript, then a distinct spoken confirmation before each change. Report pending cleanup explicitly. Keep numbers masked.
 - **Agent errors and websearch:** `agent.turn.failed` (its `message`, and `agent_termination` when the service died), `agent.disconnected`; distinguish a failed fetch (403) from broken search; check whether beats went stale after a failure.
 - **Cost and consent:** for paid generation, the caller agreed before the spend, and the actual spend was reported.
 - **Access Elements by grant:** `whiteboard.drawn` `grants` should match the Access Elements in the program; an element drawn with no grant and no refusal is a parser gap (playtest CAcca1c9d6: `Upload(null, label)` before the fix).
@@ -75,8 +75,8 @@ Keep `playtest.py` small; this skill carries the checklist as prose.
 - A paired browser tab can be stale after a deploy: an "unknown component" whiteboard error is the usual sign.
 - A subagent's hypothesis is a hypothesis: verify it against data or docs (one claimed GPT-Live delegations block speech; they do not).
 - Merged caller transcript entries suggest the Frontend never responded.
-- A call can span several voice sessions: a dropped leg reattaches, and a return from Challenge Practice or Re-enrollment starts a new one (a close and reattach there is expected, not a drop).
-- Prompt cache (#58, 2026-11-13): carried reasoning items do not break the cache. gpt-6.1-sol's `reasoning.context` defaults to `all_turns`, so they render the same in every later step, and stripping one costs a fall back to the breakpoint before it. Probe a cache hypothesis with a few direct Responses calls (or by replaying the stored context) and with `prompt_cache_options.comparison_response_id` before changing code.
+- A call can span several voice sessions when a dropped leg reattaches.
+- Prompt cache (#58, 2026-11-13): the original `all_turns` observations were on gpt-6.1-sol. Astra uses its model default. Check `orchestrator.model` → `detail.prompt_cache` when present before attributing changes to replayed reasoning. `prompt_cache_options.comparison_response_id` is the outgoing request option. Direct probes require spending approval.
 - The Durable Object is evicted after 15 min with only outbound WebSockets; alarms fixed it, and a regression shows as endings near 900 s.
 
 ## Report format

@@ -1,7 +1,7 @@
 // node --experimental-strip-types cf_worker/daytona_test.ts
 // The provider adapter against a scripted fetch: what the integration mocks do not reach.
 import assert from "node:assert/strict";
-import { execute, getSandbox, startSandbox } from "./src/daytona.ts";
+import { execute, getSandbox, startSandbox, resetIdleTimer, renewRunLimit } from "./src/daytona.ts";
 
 const env = { DAYTONA_API_KEY: "key" } as any;
 const box = { toolbox: "https://toolbox.test/sbx", headers: {} };
@@ -10,11 +10,16 @@ let replies: Array<[number, unknown]> = [];
 let asked: string[] = [];
 globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
   asked.push(`${init.method ?? "GET"} ${new URL(url).pathname}`);
+  if (init.method === "PATCH") assert.deepEqual(JSON.parse(String(init.body)), {timeout_seconds:86400});
   const [status, body] = replies.length > 1 ? replies.shift()! : replies[0];
   return new Response(JSON.stringify(body), { status });
 }) as typeof fetch;
 const script = (...next: Array<[number, unknown]>) => { replies = next; asked = []; };
 try {
+  script([200, {}]);
+  await resetIdleTimer(env, "box");
+  await renewRunLimit(env, "box");
+  assert.deepEqual(asked, ["POST /sandboxes/box/reset-idle-timer", "PATCH /sandboxes/box/lifecycle-policy"]);
   const page = (data: string, eof: boolean) => ({ frames: [{ data }], nextCursor: "c", eof });
   script([201, { id: "p", state: "terminal", exitCode: 3, logs: page("a", false) }], [200, page("b", false)], [200, page("c", true)]);
   assert.deepEqual(await execute(box, "x", 1), { result: "abc", exitCode: 3 });

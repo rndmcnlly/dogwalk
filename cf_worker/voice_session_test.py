@@ -45,7 +45,7 @@ from smoke_test import (
     TEST_PHONE,
     ThreadingHTTPServer,
     prepare_local_fixture,
-    spoken_handle,
+    PERSIST,
     post,
     project_wrangler,
     wait_port,
@@ -59,10 +59,10 @@ ORCHESTRATOR_MOCK_PORT = PORT_BASE + 5
 WRANGLER_LOG = Path(tempfile.gettempdir()) / f"dogwalk-voice-session-{PORT_BASE}.log"
 IDENTITY_SECRET = f"local-identity-secret-{secrets.token_hex(8)}"
 # Responses usage with cache reads and writes, kept verbatim, and what the Worker charges for it:
-# 100 ordinary at $2/M, 600 cached at $0.10/M, 300 written at 1.25 x $2/M, 50 out at $10/M.
+# 100 ordinary at $8/M, 600 cached at $0.40/M, 300 written at $10/M, 50 out at $40/M.
 MOCK_USAGE = {"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 300},
               "output_tokens": 50, "output_tokens_details": {"reasoning_tokens": 20}}
-MOCK_STEP_USD = (100 * 2.0 + 600 * 0.1 + 300 * 1.25 * 2.0 + 50 * 10.0) / 1_000_000
+MOCK_STEP_USD = (100 * 8 + 600 * 0.4 + 300 * 10 + 50 * 40) / 1_000_000
 OPENAI_WEBHOOK_KEY = secrets.token_bytes(32)
 OPENAI_WEBHOOK_SECRET = "whsec_" + base64.b64encode(OPENAI_WEBHOOK_KEY).decode()
 TRACEPARENT = re.compile(r"00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-01")
@@ -294,7 +294,7 @@ class AgentGatewayMock:
         if (method, path) == ("GET", "/api/info"):
             return 200, {"version": "2.2.7"}
         if (method, path) == ("GET", "/api/model/default"):
-            return 200, {"id": "gpt-6.1-sol", "limit": {"context": 200_000, "output": 32_000}}
+            return 200, {"id": "gpt-6.1-terra", "limit": {"context": 1_050_000, "input": 922_000, "output": 128_000}}
         if (method, path) == ("GET", "/api/session/active"):
             return 200, {sid: {"type": "running"} for sid in self.active}
         if (method, path) == ("POST", "/api/session"):
@@ -560,13 +560,9 @@ CALL_BRIEF = "Call started with no Managed Sessions."
 READY_BRIEF = "The sandbox is ready."
 KEYPAD_SAY = "Seven noted."
 NEXT_GREETING = "Last time Juniper built a tiny verified artifact."
-# Roaming as the caller since their last call from home follows the caller-ID clause, even on a
-# first call (configure_assignment seeds it), and is told once.
-ROAMING_CLAUSE = ("Since your last call from home, someone got in as you from another phone once, "
-                  "and someone failed the voice check as you from another phone twice.")
+
 FIRST_OPENING = (
-    f"Caller ID unverified. {ROAMING_CLAUSE} Dogwalk. Welcome! Your sandbox is "
-    "being set up, which takes a minute or two."
+    "Caller ID unverified. Dogwalk. Welcome! Anyone calling as this number can use your workspace. What would you like to do?"
 )
 RETURN_OPENING = (
     f"Verified. Dogwalk. {NEXT_GREETING} Since then, Juniper asked for permission. Where to?"
@@ -641,13 +637,6 @@ def tool_result(context: list[dict], call_id: str) -> dict:
         if item.get("type") == "function_call_output" and item["call_id"] == call_id
     )["output"])
 
-
-def invite_words(context: list[dict], call_id: str) -> str:
-    output = next(
-        item for item in context
-        if item.get("type") == "function_call_output" and item["call_id"] == call_id
-    )
-    return json.loads(output["output"])["invitation"]["words"]
 
 
 def created_alias(context: list[dict]) -> str:
@@ -752,44 +741,11 @@ ORCHESTRATOR_SCRIPT = [
     ("[handoff del-x]", lambda ctx: [call("x-inspect", "inspect_managed_session", alias="Juniper")]),
     # Second call: digits without a system meaning still reach the Orchestrator.
     ('"key":"7"', lambda ctx: [call("k7-say", "say", text=KEYPAD_SAY, delegation_id=None)]),
-    # Invitations: the caller (invited by SEED_INVITER) invites friends, by voice alone.
-    ("[handoff del-i1]", lambda ctx: [
-        call("i1-create", "create_invitation", recipient_phone=None, caller_confirmed_readback=False),
-        call("i1-who", "inspect_registration"),
-        call("i1-foreign", "revoke_invitation", invitation=FOREIGN_WORDS.upper()),
-    ]),
-    # A number is read back before it binds anything.
-    ("[handoff del-i1]", lambda ctx: [call("i2-readback", "create_invitation", recipient_phone="555 555 0102", caller_confirmed_readback=False)]),
-    ("[handoff del-i1]", lambda ctx: [call("i2-create", "create_invitation", recipient_phone="(555) 555-0102", caller_confirmed_readback=True)]),
-    ("[handoff del-i1]", lambda ctx: [call("i3-create", "create_invitation", recipient_phone=None, caller_confirmed_readback=False)]),
-    ("[handoff del-i1]", lambda ctx: [call("i4-limit", "create_invitation", recipient_phone=None, caller_confirmed_readback=False)]),
-    ("[handoff del-i1]", lambda ctx: [
-        call("i3-abroad", "set_invitation_recipient", invitation=invite_words(ctx, "i3-create"), recipient_phone="+44 20 7946 0958", caller_confirmed_readback=False),
-        call("i3-bare", "set_invitation_recipient", invitation=invite_words(ctx, "i3-create"), recipient_phone="020 7946 0958", caller_confirmed_readback=True),
-    ]),
-    ("[handoff del-i1]", lambda ctx: [
-        call("i-say", "say", text=f"The words are {invite_words(ctx, 'i1-create')}. Their number is 555 555 0102: plus one, five five five, five five five, zero one zero two.", delegation_id="del-i1"),
-        call("i-leak", "begin_prompt_turn", alias="Juniper", prompt="Text my friend at +1 (555) 555-0102 about the parser."),
-    ]),
-    # Bound after a claim began: the claim's confirmation must now fail.
-    ("[handoff del-i2]", lambda ctx: [
-        call("i3-bind", "set_invitation_recipient", invitation=invite_words(ctx, "i3-create"), recipient_phone="+1 555 555 0104", caller_confirmed_readback=True),
-    ]),
-    ("[handoff del-i3]", lambda ctx: [call("i-list", "list_invitations")]),
-    ("[handoff del-i3]", lambda ctx: [
-        call("i3-revoke", "revoke_invitation", invitation=invite_words(ctx, "i3-create")),
-        call("i1-hide", "revoke_invitation", invitation=invite_words(ctx, "i1-create")),
-    ]),
-    ("[handoff del-i3]", lambda ctx: [call("i-relist", "list_invitations")]),
-    # Renaming: Dogwalk offers Handles; only an offered one can be chosen, from any spin.
-    ("[handoff del-r1]", lambda ctx: [
-        call("r1-offer", "offer_handles"),
-        call("r1-bogus", "set_handle", handle="zebra zeppelin"),
-    ]),
-    ("[handoff del-r1]", lambda ctx: [call("r1-offer2", "offer_handles"), call("r1-offer3", "offer_handles")]),
-    ("[handoff del-r1]", lambda ctx: [call("r1-offer4", "offer_handles")]),
-    ("[handoff del-r1]", lambda ctx: [call("r1-set", "set_handle", handle=tool_result(ctx, "r1-offer")["options"][1].upper())]),
-    ("[handoff del-r1]", lambda ctx: [call("r1-who", "inspect_registration")]),
+    ("[handoff del-v1]", lambda ctx: [call("v1-read", "vouch_for_number", recipient_phone=BOUND_PHONE, caller_confirmed_readback=True)]),
+    ("[handoff del-v2]", lambda ctx: [call("v2-set", "vouch_for_number", recipient_phone=BOUND_PHONE, caller_confirmed_readback=True)]),
+    ("[handoff del-v2]", lambda ctx: [call("v2-list", "list_vouches")]),
+    ("[handoff del-v3]", lambda ctx: [call("v3-read", "retract_vouch", recipient_phone=BOUND_PHONE, caller_confirmed_readback=False)]),
+    ("[handoff del-v4]", lambda ctx: [call("v4-remove", "retract_vouch", recipient_phone=BOUND_PHONE, caller_confirmed_readback=True)]),
     # Pairing is a voice operation; keypad digits stand in for asking here.
     ('"key":"8"', lambda ctx: [call("k8-pair", "pair_browser")]),
     ('"key":"8"', lambda ctx: [call("k8-say", "say", text=f"Pairing code {tool_result(ctx, 'k8-pair')['code']}", delegation_id=None)]),
@@ -848,10 +804,7 @@ ORCHESTRATOR_SCRIPT = [
     ("[handoff del-pair-disconnect]", lambda ctx: [call("dc-say", "say", text=f"Pairing code {tool_result(ctx, 'dc-pair')['code']}", delegation_id="del-pair-disconnect")]),
     # The reconnected call cannot accept the claim the disconnect expired.
     ("[handoff del-pair-late]", lambda ctx: [call("dl-accept", "accept_browser")]),
-    # Asking to donate voice samples hands the call to the deterministic Voice Donation flow.
-    ('"key":"C"', lambda ctx: [call("kC-donate", "start_voice_donation")]),
-    # Asking to test their voice hands the call to deterministic Challenge Practice.
-    ('"key":"D"', lambda ctx: [call("kD-practice", "start_challenge_practice")]),
+
     # Self-knowledge lists its reference files' headings; one section is read at a time.
     ("[handoff del-sk]", lambda ctx: [
         {**call("sk-load", "load_voice_agent_skill"), "arguments": json.dumps({"name": "platform-self-knowledge"})},
@@ -859,24 +812,12 @@ ORCHESTRATOR_SCRIPT = [
         call("sk-bad", "read_voice_agent_skill_reference", skill="platform-self-knowledge", file="DOMAIN.md", section="Orchestrator Internals"),
     ]),
 ]
-# Invitation fixtures (test numbers only). SEED_INVITER invited TEST_PHONE; FOREIGN is
-# SEED_INVITER's own, unbound and active; EXPIRED is TEST_PHONE's and lapsed.
-SEED_INVITER = "+15555550109"
-SEED_HANDLE, CALLER_HANDLE = "gecko lantern", "walrus kayak"
-WELCOME_WORDS = "acme bravado cobra"
-FOREIGN_WORDS = "absurd caravan tiger"
-EXPIRED_WORDS = "adult escapade tonic"
 BOUND_PHONE = "+15555550102"
-INVITEE_PHONE = "+15555550103"
-REBOUND_PHONE = "+15555550104"
-RACE_PHONE = "+15555550105"
-LATE_PHONE = "+15555550106"
-RIVAL_PHONE = "+15555550107"
-TEST_NUMBERS = [TEST_PHONE, SEED_INVITER, BOUND_PHONE, INVITEE_PHONE, REBOUND_PHONE, RACE_PHONE, LATE_PHONE, RIVAL_PHONE]
+TEST_NUMBERS = [TEST_PHONE, BOUND_PHONE]
 MEMORY_TEXT = "Caller prefers terse updates. Juniper fixes the parser; Dozer works in honeydozer."
 EARLY_MEMORY = "Juniper fixes the parser."
 EARLY_FOCUS = "Juniper's parser work"
-HANGUP_MEMORY = "Caller prefers terse updates. Juniper and Dozer are idle; voice practice found no reference."
+HANGUP_MEMORY = "Caller prefers terse updates. Juniper and Dozer are idle."
 COMPACTION_BRIEF = "Tell the caller briefly that you are tidying your notes, and that they can keep talking meanwhile."
 BOARD_PROGRAM = (
     'root = Stack([fig, big, report, chart, pick, shell, docs])\nfig = Image("diagram.svg", "The parser\'s two stages", "Drawn by an agent", "small")\n'
@@ -908,12 +849,10 @@ STEP_IDS = [
     "h3-projects", "h3-dozer", "h3-ghost", "h3-escape", "h3-say", "h3-compact",
     "h4-dozer", "h4-end", "s1-begin", "s1-steer", "s2-begin", "s2-steer", "c-begin", "c-steer", "c-cancel",
     "s3-begin", "s3-steer", "s4-begin", "s4-steer", "d-begin", "g-begin", "g2-begin", "g3-begin",
-    "x-cancel", "x-close", "x-inspect", "k7-say", "i1-create", "i1-who", "i1-foreign", "i2-readback", "i2-create", "i3-create", "i4-limit",
-    "i3-abroad", "i3-bare", "i-say", "i-leak", "i3-bind", "i-list", "i3-revoke", "i1-hide", "i-relist",
-    "r1-offer", "r1-bogus", "r1-offer2", "r1-offer3", "r1-offer4", "r1-set", "r1-who", "k8-pair", "pu-say", "pu-early", "pu-pair", "pc-say", "pc-accept", "k4-state", "k5-board", "k5-checks", "cc-long", "cc-memory", "kA-evict-1", "kA-evict-2", "kA-evict-3", "kA-evict-4", "kA-evict-5",
+    "x-cancel", "x-close", "x-inspect", "k7-say", "v1-read", "v2-set", "v2-list", "v3-read", "v4-remove", "k8-pair", "pu-say", "pu-early", "pu-pair", "pc-say", "pc-accept", "k4-state", "k5-board", "k5-checks", "cc-long", "cc-memory", "kA-evict-1", "kA-evict-2", "kA-evict-3", "kA-evict-4", "kA-evict-5",
     "wb-pair", "wb-say", "wb-accept", "wb-unnamed", "wb-ghost", "wb-slides", "wm-pair", "wm-say", "wm-accept", "we-rename", "we-preview", "we-say",
     "k9-access", "k9-state", "kB-revoke", "kB-state", "we-unpair", "we-state", "we-say2",
-    "k8-say", "pu-code-say", "rf-pair", "rf-say", "rf-refuse", "dc-pair", "dc-say", "dl-accept", "kC-donate", "kD-practice",
+    "k8-say", "pu-code-say", "rf-pair", "rf-say", "rf-refuse", "dc-pair", "dc-say", "dl-accept",
     "sk-load", "sk-read", "sk-bad",
 ]
 
@@ -1048,18 +987,9 @@ async def next_matching(
 
 def configure_assignment(wrangler: str, identity: str) -> None:
     sql = f"""
-INSERT INTO invite_codes (code_words, expires_at, max_uses)
-VALUES ('{WELCOME_WORDS}', unixepoch() + 86400, 1), ('{FOREIGN_WORDS}', unixepoch() + 86400, 1),
-       ('{EXPIRED_WORDS}', unixepoch() - 60, 1)
-ON CONFLICT(code_words) DO UPDATE SET expires_at = excluded.expires_at, max_uses = 1;
-INSERT INTO users (handle, identity_hash, invite_code, registered_at, last_seen_at, home_phone, home_used_at)
-VALUES ('{SEED_HANDLE}', 'seed-inviter-{identity}', 'ahead almighty apple', unixepoch() - 86400, NULL, '{SEED_INVITER}', unixepoch() - 86400),
-       ('{CALLER_HANDLE}', '{identity}', '{WELCOME_WORDS}', unixepoch(), unixepoch(), '{TEST_PHONE}', unixepoch());
-INSERT INTO invitations (code_words, inviter_user_id, redeemed_by_user_id, redeemed_from, redeemed_at)
-VALUES ('{WELCOME_WORDS}', (SELECT id FROM users WHERE handle = '{SEED_HANDLE}'),
-        (SELECT id FROM users WHERE handle = '{CALLER_HANDLE}'), '{TEST_PHONE}', unixepoch()),
-       ('{FOREIGN_WORDS}', (SELECT id FROM users WHERE handle = '{SEED_HANDLE}'), NULL, NULL, NULL),
-       ('{EXPIRED_WORDS}', (SELECT id FROM users WHERE handle = '{CALLER_HANDLE}'), NULL, NULL, NULL);
+INSERT INTO users (identity_hash, registered_at, last_seen_at, home_phone, home_used_at)
+VALUES ('{identity}', unixepoch(), unixepoch(), '{TEST_PHONE}', unixepoch());
+INSERT INTO access_root SELECT 1,id FROM users WHERE home_phone='{TEST_PHONE}';
 INSERT INTO sandbox_assignments (user_id, provider_id, state, provisioning_started_at, last_checked_at)
 VALUES ((SELECT id FROM users WHERE identity_hash = '{identity}'), 'mock-sandbox-1', 'started', unixepoch(), unixepoch());
 -- CA_VOICE_TEST carries front-door trace context; the others are calls from before it existed.
@@ -1068,23 +998,14 @@ SELECT call_sid, '{TEST_PHONE}', 'in-progress', unixepoch(), unixepoch(), trace_
        (SELECT id FROM users WHERE identity_hash = '{identity}')
   FROM (SELECT 'CA_VOICE_TEST' AS call_sid, '{CALL_TRACE_ID}' AS trace_id, '{CALL_SPAN_ID}' AS span_id
         UNION ALL SELECT 'CA_VOICE_TEST2', NULL, NULL UNION ALL SELECT 'CA_VOICE_TEST3', NULL, NULL);
--- How CA_VOICE_TEST's caller got in: the shadow Identity Check's record (identity_check.ts).
-UPDATE voice_calls SET identity = '{{"path":"home","user_id":2,"outcome":"match","level":"Voice matched.","enforcement":"admit","shadow":true}}'
- WHERE call_sid = 'CA_VOICE_TEST';
--- Roaming as the caller from other phones (identity_check.ts): one admission and two failed
--- attempts are news for the next Home Opening; one already told and one that neither got in
--- nor failed are not.
-INSERT INTO roaming_attempts (call_sid, user_id, phone_number, started_at, failures, admitted_at, noticed_at)
-SELECT call_sid, (SELECT id FROM users WHERE identity_hash = '{identity}'), '+15555550188', unixepoch() - 600, failures, admitted_at, noticed_at
-  FROM (SELECT 'CA_ROAM_IN' AS call_sid, 0 AS failures, unixepoch() - 600 AS admitted_at, NULL AS noticed_at
-        UNION ALL SELECT 'CA_ROAM_FAIL1', 1, NULL, NULL UNION ALL SELECT 'CA_ROAM_FAIL2', 1, NULL, NULL
-        UNION ALL SELECT 'CA_ROAM_TOLD', 1, NULL, unixepoch() - 900 UNION ALL SELECT 'CA_ROAM_QUIT', 0, NULL, NULL);
+INSERT INTO voice_calls (call_sid,phone_number,status,started_at,last_activity_at,user_id)
+SELECT 'CA_REFUSED','{TEST_PHONE}','in-progress',unixepoch(),unixepoch(),id FROM users;
 INSERT INTO call_activity (call_sid, ts, source, direction, event, detail)
 VALUES ('CA_VOICE_TEST2', unixepoch(), 'voice', 'inbound', 'call.attestation',
         '{{"stir_verstat":"TN-Validation-Passed-A","caller_name_present":false,"from_country":"US","parameters":[]}}');
 """
     subprocess.run(
-        [wrangler, "d1", "execute", "dogwalk", "--local", "--command", sql],
+        [wrangler, "d1", "execute", "dogwalk", "--local", *PERSIST, "--command", sql],
         cwd=WORKER_DIR,
         check=True,
         stdout=subprocess.DEVNULL,
@@ -1464,7 +1385,7 @@ async def run_protocol(identity: str) -> None:
         # Pairing is thinking work: the Voice Frontend hands off rather than standing by.
         delegated = frontend.split("Backend tools:", 1)[1].split("\n", 1)[0]
         assert "pairing a browser" in delegated and "paired screen" in delegated and "whiteboard" in delegated, delegated
-        assert "inviting someone" in delegated and "who invited the caller" in delegated, delegated
+        assert "vouching" in delegated
         assert "backend" not in (
             frontend.replace("Backend tools:", "").replace("Never mention a backend", "")
             .replace("\nDelegate to the backend when:", "").replace("\nDelegate to the backend before", "").lower()
@@ -1480,8 +1401,7 @@ async def run_protocol(identity: str) -> None:
         started_event = OrchestratorMock.user_message("call_started")
         assert '"first_call":true' in started_event and FIRST_OPENING in started_event
         assert '"caller_id":null' in started_event
-        # The Session Orchestrator learns how the caller got in; the spoken opening never recites it.
-        assert '"identity":{"via":"home","outcome":"match","level":"Voice matched.","would_have":"admit","shadow":true}' in started_event, started_event
+        assert '"identity":' not in started_event
         assert "matched" not in greeting["content"].lower() and "user_id" not in started_event
         assert "agent_connecting" in started_event
         await next_matching(mocks.live_messages, appended("thinking", READY_BRIEF))
@@ -1651,7 +1571,7 @@ async def run_protocol(identity: str) -> None:
             assert headers.get("traceparent") == f"00-{start['trace_id']}-{start['span_id']}-01", headers.get("traceparent")
             assert "tracestate" not in headers and "baggage" not in headers
             assert (start["request_model"], start["server_address"], start["server_port"], start["reasoning_level"]) == (
-                "gpt-6.1-sol", "127.0.0.1", ORCHESTRATOR_MOCK_PORT, "low"), start
+                "gpt-6.3-astra", "127.0.0.1", ORCHESTRATOR_MOCK_PORT, "low"), start
             client = start["request_id"].replace("-", "")
             heard = next(row for row in timed if row["event"] == "model.headers" and row["request_id"] == start["request_id"])
             assert heard["provider_request_id"] == f"req_{client}", heard
@@ -1769,7 +1689,7 @@ async def run_protocol(identity: str) -> None:
         await mocks.live.close()
         await wait_for(lambda: OrchestratorMock.greeting_requests, 10)
         greeting_request = OrchestratorMock.greeting_requests[-1]
-        assert greeting_request["tools"] and greeting_request["model"] == "gpt-6.1-sol"
+        assert greeting_request["tools"] and greeting_request["model"] == "gpt-6.3-astra"
         # The greeting and the Memory writer share the steps' prefix, so the cache serves them.
         step = next(payload for _, payload in reversed(OrchestratorMock.requests) if payload.get("tool_choice") != "none")
         prefix = ("model", "instructions", "tools", "parallel_tool_calls", "reasoning", "include")
@@ -1829,9 +1749,7 @@ async def run_protocol(identity: str) -> None:
         )
         assert "first_call" not in second_start and "[harness event] agent_connecting" in second_start
         assert '"stir_verstat":"TN-Validation-Passed-A"' in second_start
-        # The Roaming notice was told once, in the first Opening: every reported attempt is now noticed.
-        unnoticed = await asyncio.to_thread(d1, "SELECT call_sid FROM roaming_attempts WHERE noticed_at IS NULL ORDER BY call_sid")
-        assert [row["call_sid"] for row in unnoticed] == ["CA_ROAM_QUIT"], unnoticed
+
 
         # Keypad conventions, all handled without the Orchestrator.
         await mocks.send_live(dtmf("1"))
@@ -1917,7 +1835,21 @@ async def run_protocol(identity: str) -> None:
         # Other digits still reach the Orchestrator with their conversational context.
         await mocks.send_live(dtmf("7"))
         await next_matching(mocks.live_messages, appended("commentary", KEYPAD_SAY))
-        bound_invitee = await run_invitations(mocks)
+        for i, (text, tool) in enumerate([("Vouch for this number", "v1-read"), ("Yes", "v2-list"),
+                                           ("Retract my vouch", "v3-read"), ("Yes", "v4-remove")], 1):
+            at = 30000 + i * 1000
+            if text == "Yes":
+                question = OrchestratorMock.tool_output(f"v{i-1}-read")["readback"]
+                digits = "zero one two three four five six seven eight nine".split()
+                assert "".join(str(digits.index(word)) for word in re.findall(r"\w+", question) if word in digits) == BOUND_PHONE[1:]
+                await mocks.send_live(transcript("output", question, at - 350, at - 50))
+            await mocks.send_live(transcript("input", text, at, at + 500))
+            await mocks.send_live(delegation(f"del-v{i}", at + 600))
+            await wait_for(outputs_back(tool), 15)
+        assert "readback" in OrchestratorMock.tool_output("v1-read")
+        assert OrchestratorMock.tool_output("v2-list")["vouches"][0]["phone"] == BOUND_PHONE
+        assert "readback" in OrchestratorMock.tool_output("v3-read")
+        assert OrchestratorMock.tool_output("v4-remove")["numbers_disconnected"] == 1
 
 
         # The tool returns a spoken code, never an audio fixture. Read its result through the
@@ -1936,6 +1868,13 @@ async def run_protocol(identity: str) -> None:
             assert first in odd and second in even, "PGP odd word precedes even word"
             return code
 
+        # playPrompt queues behind a playing clip. Wait for both previous menu
+        # exits and the restart confirmation before counting pairing fixtures.
+        def menus_finished():
+            labels = [json.loads(row["detail"])["label"] for row in call_activity_rows("CA_VOICE_TEST2")
+                      if row["event"] == "voice.fixture.played"]
+            return labels.count("menu_back") >= 2 and "menu_restart_confirm" in labels
+        await wait_for(menus_finished, 10)
         fixture_count = sum(m.get("type") == "session.output_audio.fixture.play" for m in mocks.seen)
         pairing_started = time.monotonic()
         await mocks.send_live(dtmf("8"))
@@ -2512,26 +2451,6 @@ async def run_protocol(identity: str) -> None:
         assert late["ok"] is False and "no browser is waiting to pair" in late["error"], late
         assert (await asyncio.to_thread(pair_http, "GET", "/pair/claim/status", None, pending_ticket))[1] == {"state": "expired"}, "a reconnected call cannot approve the old claim"
 
-        # start_voice_donation leaves a donation handoff and ends the GPT-Live leg, so the Dial
-        # action sends the call to the Voice Donation flow.
-        hangups = lambda: sum(path == "/live/sessions/live-test-3/hangup" for path, _ in DaytonaMock.openai_requests)
-        await mocks.send_live(dtmf("C"))
-        await wait_for(lambda: hangups() == 1, 10)
-        assert OrchestratorMock.tool_output("kC-donate")["status"] == "handing the call to voice donation"
-        assert await asyncio.to_thread(d1, "SELECT action FROM call_handoffs WHERE call_sid = 'CA_VOICE_TEST2'") == [{"action": "donation"}]
-        status, body = await asyncio.to_thread(post, DEFAULT_LOCAL, "/voice/after-live", {
-            "From": TEST_PHONE, "CallSid": "CA_VOICE_TEST2"}, LOCAL_TOKEN)
-        assert status == 200 and '<Redirect method="POST">/voice/donation</Redirect>' in body, body
-
-        # start_challenge_practice leaves a practice handoff the same way; practice itself
-        # returns the call to /voice, which reconnects the Voice Agent.
-        await mocks.send_live(dtmf("D"))
-        await wait_for(lambda: hangups() == 2, 10)
-        assert OrchestratorMock.tool_output("kD-practice")["status"] == "handing the call to challenge practice"
-        assert await asyncio.to_thread(d1, "SELECT action FROM call_handoffs WHERE call_sid = 'CA_VOICE_TEST2'") == [{"action": "practice"}]
-        status, body = await asyncio.to_thread(post, DEFAULT_LOCAL, "/voice/after-live", {
-            "From": TEST_PHONE, "CallSid": "CA_VOICE_TEST2"}, LOCAL_TOKEN)
-        assert status == 200 and '<Redirect method="POST">/voice/practice</Redirect>' in body, body
 
         # GPT-Live refusing the accept (an account out of credit) is recorded on the call as
         # voice.live.accept.failed, and the fallback menu says why instead of "Voice dropped".
@@ -2542,46 +2461,6 @@ async def run_protocol(identity: str) -> None:
             "From": TEST_PHONE, "CallSid": "CA_REFUSED"}, LOCAL_TOKEN)
         assert status == 200 and "out of credit" in body and "Voice dropped" not in body and "Press 1 to reconnect" in body, body
 
-        # Practice and Re-enrollment return the call to /voice, and the reconnected Voice Agent's
-        # call_started says how each ended: outcome names only, read once.
-        async def return_from(flow: str, live_id: str) -> dict:
-            status, body = await asyncio.to_thread(post, DEFAULT_LOCAL, f"/voice/{flow}", {
-                "From": TEST_PHONE, "CallSid": "CA_VOICE_TEST2", "AccountSid": "AC" + "0" * 32}, LOCAL_TOKEN)
-            assert status == 200 and body.endswith('<Redirect method="POST">/voice</Redirect></Response>'), body
-            await mocks.live.close()
-            mocks.live_connected.clear()
-            body, webhook_identity, signature = signed_webhook("CA_VOICE_TEST2", live_id)
-            assert await asyncio.to_thread(post_webhook, body, webhook_identity, signature) == 204
-            await asyncio.wait_for(mocks.live_connected.wait(), 8)
-            marker = f'"returned_from":{{"flow":"{flow}"'
-            # A returning call_started snoozes (#58): the flow already told the caller, so it
-            # waits in the queue for whatever next wakes the model.
-            await wait_for(lambda: heard_lines(marker), 10)
-            started = heard_lines(marker)[0]
-            returned = json.loads(started.split("call_started: ", 1)[1])["returned_from"]
-            assert not {"score", "cosine", "level", "phrase", "transcript", "embedding"} & returned.keys(), returned
-            return returned
-        assert await return_from("practice", "live-test-4") == {"flow": "practice", "outcome": "unavailable", "reason": "no_voice_reference"}
-        assert await return_from("reenrollment", "live-test-5") == {"flow": "reenrollment", "outcome": "unavailable", "reason": "no_voice_reference"}
-        assert await asyncio.to_thread(d1, "SELECT returned_from FROM voice_calls WHERE call_sid = 'CA_VOICE_TEST2'") == [{"returned_from": None}]
-        # The inviter hears how the bound invitee's Registration went (run_invitations) once: in
-        # the first call_started after the invitee's call ended, by Handle, never a number or the words.
-        told = set(heard_lines('"invitees":'))
-        assert len(told) == 1, told
-        invitees = json.loads(next(iter(told)).split("call_started: ", 1)[1])["invitees"]
-        assert invitees == [{"handle": bound_invitee, "invited_days_ago": 0, "how_it_went":
-            "registered, but voice enrollment could not run; "
-            "their next call from their home phone offers voice enrollment again"}], invitees
-        assert await asyncio.to_thread(d1, "SELECT COUNT(*) AS n FROM invitations WHERE onboarding_noticed IS NOT NULL") == [{"n": 1}]
-        # Seeded as Re-enrollment writes a replacement (smoke_test.py drives the real ritual): a
-        # third reconnect reports it, as the caller in CAa3722805 needed.
-        await asyncio.to_thread(d1, """UPDATE voice_calls SET returned_from = '{"flow":"reenrollment","outcome":"reenrolled"}' WHERE call_sid = 'CA_VOICE_TEST2'""")
-        await mocks.live.close()
-        mocks.live_connected.clear()
-        body, webhook_identity, signature = signed_webhook("CA_VOICE_TEST2", "live-test-6")
-        assert await asyncio.to_thread(post_webhook, body, webhook_identity, signature) == 204
-        await asyncio.wait_for(mocks.live_connected.wait(), 8)
-        await wait_for(lambda: heard_lines('"returned_from":{"flow":"reenrollment","outcome":"reenrolled"}'), 10)
 
         # Every leg so far ended below the hangup threshold, so none compacted at its end.
         assert len(OrchestratorMock.memory_requests) == 2, len(OrchestratorMock.memory_requests)
@@ -2605,7 +2484,7 @@ async def run_protocol(identity: str) -> None:
         await mocks.send_live(dtmf("*"))
         await next_matching(mocks.live_messages, of_type("session.input_audio.mute"))
         await mocks.send_live(dtmf("2"))
-        await wait_for(lambda: any(path == "/live/sessions/live-test-6/hangup" for path, _ in DaytonaMock.openai_requests), 10)
+        await wait_for(lambda: any(path == "/live/sessions/live-test-3/hangup" for path, _ in DaytonaMock.openai_requests), 10)
         # The sideband closes: after the next welcome, the large context is compacted through
         # the end of the call by the Memory writer (its gate is open since the second compaction).
         greetings = len(OrchestratorMock.greeting_requests)
@@ -2665,7 +2544,7 @@ async def run_protocol(identity: str) -> None:
         for headers, payload in requests:
             # The Orchestrator bills to its own key, never the Voice Frontend's.
             assert headers.get("authorization") == "Bearer local-orchestrator-token"
-            assert payload["model"] == "gpt-6.1-sol"
+            assert payload["model"] == "gpt-6.3-astra" and payload["reasoning"]["effort"] == "low"
             assert payload["store"] is False and payload["parallel_tool_calls"] is True
             assert "Session Orchestrator" in payload["instructions"]
             assert "The session model:" in payload["instructions"]
@@ -2673,19 +2552,14 @@ async def run_protocol(identity: str) -> None:
             assert {tool["name"] for tool in payload["tools"]} >= {
                 "brief", "say", "create_managed_session", "begin_prompt_turn", "end_call",
                 "discover_persisted_sessions", "load_persisted_session", "set_alias",
-                "close_managed_session", "list_workspace_projects", "create_invitation", "list_invitations",
-                "set_invitation_recipient", "revoke_invitation", "inspect_registration", "start_voice_donation",
-                "start_challenge_practice", "start_reenrollment",
+                "close_managed_session", "list_workspace_projects", "vouch_for_number", "list_vouches", "retract_vouch",
             }
             pairing_tool = next(tool for tool in payload["tools"] if tool["name"] == "pair_browser")
             assert set(pairing_tool["parameters"].get("properties", {})) == {"display"}, pairing_tool
             assert not pairing_tool["parameters"].get("required"), pairing_tool
             names = {tool["name"] for tool in payload["tools"]}
             assert {"draw_on_whiteboard", "rename_display", "unpair_display", "revoke_access"} <= names and not {"show_in_browser", "set_theme", "set_earcon_style"} & names, names
-            assert "start_voice_donation together in the same response" in payload["instructions"]
-            assert "start_challenge_practice together in the same response" in payload["instructions"]
-            assert "start_reenrollment together in the same response" in payload["instructions"]
-            assert "invite-someone" in payload["instructions"]
+            assert not names.intersection({"create_invitation", "start_voice_donation", "start_reenrollment", "start_challenge_practice"})
             assert "Never create a session in home and tell it to work in another directory" in payload["instructions"]
             assert "from what I know, unverified" in payload["instructions"]
             assert "unless its Prompt Turn is already running or you begin it in the same response" in payload["instructions"]
@@ -2704,28 +2578,10 @@ async def run_protocol(identity: str) -> None:
         assert fed_back == set(STEP_IDS)
 
 
-def ritual(phone: str, call_sid: str, words: str, confirm: bool = True) -> str:
-    """An unregistered caller says invite words and, if they matched, confirms the readback."""
-    status, body = post(DEFAULT_LOCAL, "/voice/claim?attempts=1", {
-        "From": phone, "CallSid": call_sid, "SpeechResult": words, "Confidence": "0.9",
-    }, LOCAL_TOKEN)
-    assert status == 200, (status, body)
-    if "don't match" in body or not confirm:
-        return body
-    return confirm_claim(phone, call_sid)
-
-
-def confirm_claim(phone: str, call_sid: str) -> str:
-    status, body = post(DEFAULT_LOCAL, "/voice/confirm?attempts=1", {
-        "From": phone, "CallSid": call_sid, "SpeechResult": "yes", "Confidence": "0.9",
-    }, LOCAL_TOKEN)
-    assert status == 200, (status, body)
-    return body
-
 
 def d1(sql: str) -> list[dict]:
     result = subprocess.run(
-        [project_wrangler(), "d1", "execute", "dogwalk", "--local", "--json", "--command", sql],
+        [project_wrangler(), "d1", "execute", "dogwalk", "--local", *PERSIST, "--json", "--command", sql],
         cwd=WORKER_DIR, capture_output=True, text=True,
     )
     if result.returncode:
@@ -2789,52 +2645,6 @@ async def pairing_claim_checks(identity: str) -> None:
         await asyncio.to_thread(d1, "DELETE FROM pairing_claim_budget; DELETE FROM pairing_codes WHERE nameplate IN ('997', '998', '999')")
 
 
-def user_reaping_checks(identity: str) -> None:
-    """User reaping (USER_REAP_MODE reap) on a User with a lived-in Voice Session: once every
-    call is a year old, the daily pass reaps and forgets them. The Voice Session no longer
-    appears among the operator's conversations, and their calls keep voice.timing rows with the
-    caller's words stripped."""
-    user = d1(f"SELECT id, home_phone FROM users WHERE identity_hash = '{identity}'")[0]
-    calls = f"(user_id = {user['id']} OR phone_number = '{TEST_PHONE}')"
-    # configure_assignment's CA_VOICE_TEST and CA_VOICE_TEST2 never get a status callback, so their
-    # rows stay open; run_unobserved_end's restart left no call attached to the Voice Session, so
-    # ending them below is only bookkeeping.
-    open_calls = {row["call_sid"] for row in d1(f"SELECT call_sid FROM voice_calls WHERE {calls} AND ended_at IS NULL")}
-    assert open_calls <= {"CA_VOICE_TEST", "CA_VOICE_TEST2"}, f"the protocol left calls in progress: {open_calls}"
-    timing = f"event = 'voice.timing' AND call_sid IN (SELECT call_sid FROM voice_calls WHERE user_id = {user['id']})"
-    worded = d1(f"SELECT COUNT(*) AS n FROM call_activity WHERE {timing} AND json_extract(detail, '$.content_text') IS NOT NULL")[0]["n"]
-    assert worded, "no voice.timing row carried the caller's words to strip"
-    before = conversations()
-    mine = [item for item in before if any(t["call_sid"] == "CA_VOICE_TEST3" for t in item["call_transcripts"])]
-    assert len(mine) == 1 and mine[0]["memory"], [item["memory"] for item in before]
-
-    # A year ago: every call (ended), the Registration, and the Sandbox Assignment.
-    d1(f"""UPDATE users SET registered_at = unixepoch() - {400 * 86400} WHERE id = {user['id']};
-        UPDATE voice_calls SET started_at = unixepoch() - {400 * 86400}, last_activity_at = unixepoch() - {400 * 86400},
-               ended_at = unixepoch() - {400 * 86400} WHERE {calls};
-        UPDATE sandbox_assignments SET created_at = unixepoch() - {400 * 86400} WHERE user_id = {user['id']}""")
-    mark = d1("SELECT COALESCE(MAX(id), 0) AS id FROM audit_log")[0]["id"]
-    with urllib.request.urlopen(f"{DEFAULT_LOCAL}/__scheduled?cron=17+10+*+*+*", timeout=10) as response:
-        assert response.status == 200, response.status
-    deadline = time.time() + 20
-    while True:
-        rows = d1(f"SELECT event, detail FROM audit_log WHERE id > {mark} AND event LIKE 'user.%' "
-                  f"AND json_extract(detail, '$.user_id') = {user['id']} ORDER BY id")
-        events = [row["event"] for row in rows]
-        failed = [json.loads(row["detail"]).get("message") for row in rows if row["event"] == "user.forget.failed"]
-        assert not failed, f"forgetting failed: {failed}"
-        if "user.forgotten" in events:
-            break
-        assert time.time() < deadline, f"no user.forgotten: {rows}"
-        time.sleep(0.3)
-    assert events == ["user.reap.started", "user.forgotten"], events
-
-    after = conversations()
-    assert len(after) == len(before) - 1, (len(before), len(after))
-    assert "CA_VOICE_TEST" not in json.dumps(after) and MEMORY_TEXT not in json.dumps(after), "the forgotten Voice Session is still listed"
-    rows = d1(f"SELECT detail FROM call_activity WHERE {timing}")
-    assert rows and not any("content_text" in json.loads(row["detail"]) for row in rows), "voice.timing kept the caller's words"
-
 
 def outputs_back(*call_ids: str):
     return lambda: set(call_ids) <= {
@@ -2842,160 +2652,6 @@ def outputs_back(*call_ids: str):
         if item.get("type") == "function_call_output"
     }
 
-
-async def run_invitations(mocks: SocketMocks) -> str:
-    """Invitations end to end: tools on the inviter's call, redemption through the ritual."""
-    await mocks.send_live(transcript("input", "Invite my friend; he's listening.", 30000, 31500))
-    await mocks.send_live(delegation("del-i1", 31600))
-    await wait_for(outputs_back("i-say", "i-leak"), 15)
-    out = OrchestratorMock.tool_output
-    first = out("i1-create")["invitation"]
-    assert first["status"] == "active" and first["recipient"] is None and first["expires_in_minutes"] == 24 * 60, first
-    assert len(first["words"].split()) == 3 and first["words"].replace(" ", "").isalpha(), first
-    # The caller learns who invited them; another User's invitation is not theirs to touch.
-    assert out("i1-who") == {
-        "ok": True, "handle": CALLER_HANDLE, "registered_days_ago": 0, "via": "invitation", "invited_by": SEED_HANDLE,
-    }, out("i1-who")
-    assert out("i1-foreign")["ok"] is False and "no such invitation" in out("i1-foreign")["error"]
-    # Without a confirmed readback nothing is created; the call is answered with what to read back.
-    readback = out("i2-readback")
-    assert readback["ok"] is False and "invitation" not in readback, readback
-    assert readback["readback"] == {
-        "phone": BOUND_PHONE, "spoken": "plus one, five five five, five five five, zero one zero two", "assumed_country_code": True,
-    }, readback
-    bound = out("i2-create")["invitation"]
-    assert bound["recipient"]["phone"] == BOUND_PHONE, bound
-    assert out("i3-create")["ok"] is True
-    limited = out("i4-limit")
-    assert limited["ok"] is False and "3 active invitations" in limited["error"], limited
-    abroad = out("i3-abroad")["readback"]
-    assert abroad["phone"] == "+442079460958" and abroad["spoken"] == "plus four four two, zero seven nine, four six zero, nine five eight", abroad
-    assert out("i3-bare")["ok"] is False and "country code" in out("i3-bare")["error"], out("i3-bare")
-    # Invite words and a number in digit groups may be spoken; a number never reaches an Agent.
-    assert out("i-say")["ok"] is True, out("i-say")
-    assert out("i-leak")["ok"] is False and "phone number" in out("i-leak")["error"], out("i-leak")
-    third = out("i3-create")["invitation"]["words"]
-
-    # A claim begins on an unbound invitation, then the inviter binds it elsewhere: the
-    # confirmation fails and consumes nothing.
-    assert "I heard" in await asyncio.to_thread(ritual, RACE_PHONE, "CA_INV_RACE", third, False)
-    await mocks.send_live(transcript("input", "Tie that last one to my other friend's number.", 32000, 33500))
-    await mocks.send_live(delegation("del-i2", 33600))
-    await wait_for(outputs_back("i3-bind"), 15)
-    assert out("i3-bind")["invitation"]["recipient"]["phone"] == REBOUND_PHONE
-    assert "no longer available" in await asyncio.to_thread(confirm_claim, RACE_PHONE, "CA_INV_RACE")
-
-    # Unbound: any unregistered phone redeems it, once.
-    invitee_handle = spoken_handle(await asyncio.to_thread(ritual, INVITEE_PHONE, "CA_INV_1", first["words"]))
-    assert "don't match" in await asyncio.to_thread(ritual, LATE_PHONE, "CA_INV_2", first["words"])
-    # Bound: the wrong number cannot even claim it; the right one registers.
-    assert "don't match" in await asyncio.to_thread(ritual, REBOUND_PHONE, "CA_INV_3", bound["words"])
-    bound_handle = spoken_handle(await asyncio.to_thread(ritual, BOUND_PHONE, "CA_INV_4", bound["words"]))
-    assert "don't match" in await asyncio.to_thread(ritual, LATE_PHONE, "CA_INV_5", EXPIRED_WORDS)
-    # Two claims on one single-use invitation, confirmed at once: exactly one registers.
-    assert "I heard" in await asyncio.to_thread(ritual, LATE_PHONE, "CA_INV_6", FOREIGN_WORDS, False)
-    assert "I heard" in await asyncio.to_thread(ritual, RIVAL_PHONE, "CA_INV_7", FOREIGN_WORDS, False)
-    raced = await asyncio.gather(
-        asyncio.to_thread(confirm_claim, LATE_PHONE, "CA_INV_6"),
-        asyncio.to_thread(confirm_claim, RIVAL_PHONE, "CA_INV_7"),
-    )
-    assert sorted("Registered" in body for body in raced) == [False, True], raced
-    winner = LATE_PHONE if "Registered" in raced[0] else RIVAL_PHONE
-    winner_handle = spoken_handle(raced[0] if winner == LATE_PHONE else raced[1])
-
-    await mocks.send_live(transcript("input", "Did my friends make it in?", 34000, 35500))
-    await mocks.send_live(delegation("del-i3", 35600))
-    await wait_for(outputs_back("i-relist"), 15)
-    listed = {item["words"]: item for item in out("i-list")["invitations"]}
-    assert FOREIGN_WORDS not in listed and set(listed) == {first["words"], bound["words"], third, EXPIRED_WORDS}, listed
-    # redeemed_by names the invitee by Handle; redeemed_from is the number that redeemed it.
-    assert listed[first["words"]]["status"] == "redeemed" and listed[first["words"]]["redeemed_by"] == invitee_handle
-    assert listed[first["words"]]["redeemed_from"]["phone"] == INVITEE_PHONE, listed[first["words"]]
-    assert listed[first["words"]]["matched_recipient"] is None and listed[first["words"]]["redeemed_minutes_ago"] == 0
-    assert listed[bound["words"]]["redeemed_by"] == bound_handle and listed[bound["words"]]["matched_recipient"] is True
-    assert listed[bound["words"]]["redeemed_from"]["phone"] == BOUND_PHONE
-    assert listed[third]["status"] == "active" and listed[third]["recipient"]["phone"] == REBOUND_PHONE
-    assert listed[EXPIRED_WORDS]["status"] == "expired"
-    assert out("i-list")["active"] == 1, out("i-list")
-    assert out("i3-revoke")["revoked"] is True and out("i1-hide") | {"note": None} == {
-        "ok": True, "words": first["words"], "was": "redeemed", "revoked": False, "note": None,
-    }, out("i1-hide")
-    assert {item["words"] for item in out("i-relist")["invitations"]} == {bound["words"], EXPIRED_WORDS}
-    assert "don't match" in await asyncio.to_thread(ritual, REBOUND_PHONE, "CA_INV_8", third)
-
-    # Hiding and revoking keep the graph: every edge, across generations.
-    edges = await asyncio.to_thread(d1, """SELECT inviter.handle AS inviter, invitee.handle AS invitee,
-               invitee.home_phone AS home, v.redeemed_from
-        FROM invitations v JOIN users inviter ON inviter.id = v.inviter_user_id
-        JOIN users invitee ON invitee.id = v.redeemed_by_user_id""")
-    edges = [e for e in edges if e["redeemed_from"].startswith("+1555555")]
-    assert all(e["home"] == e["redeemed_from"] for e in edges), edges
-    assert sorted((e["inviter"], e["invitee"]) for e in edges) == sorted([
-        (CALLER_HANDLE, bound_handle), (CALLER_HANDLE, invitee_handle), (SEED_HANDLE, CALLER_HANDLE), (SEED_HANDLE, winner_handle),
-    ]), edges
-    assert next(e for e in edges if e["invitee"] == winner_handle)["redeemed_from"] == winner
-    unredeemed = await asyncio.to_thread(d1, f"SELECT redeemed_by_user_id, redeemed_from, revoked_at, hidden_at FROM invitations WHERE code_words = '{third}'")
-    assert unredeemed[0]["redeemed_by_user_id"] is None and unredeemed[0]["redeemed_from"] is None, unredeemed
-    assert unredeemed[0]["revoked_at"] and unredeemed[0]["hidden_at"], unredeemed
-
-    # Operator-only graph projection includes hidden history across generations. The
-    # intended recipient of an unused Invitation is not presented as a registered invitee.
-    state = await asyncio.to_thread(operator_access_state, True)
-    invitations = {v["code_words"]: v for v in state["invitations"]}
-    assert invitations[first["words"]]["hidden_at"] and invitations[first["words"]]["status"] == "redeemed"
-    assert invitations[third]["status"] == "revoked" and invitations[third]["hidden_at"]
-    assert invitations[third]["recipient_phone"] == REBOUND_PHONE and invitations[third]["invitee_phone"] is None
-    assert invitations[EXPIRED_WORDS]["status"] == "expired"
-    registrations = {r["diagnostic_id"]: r for r in state["registrations"]}
-    projected_edges = []
-    for v in invitations.values():
-        assert v["inviter_id"].startswith("user-") and registrations[v["inviter_id"]]["handle"] == v["inviter_handle"]
-        if v["invitee_id"]:
-            assert registrations[v["invitee_id"]]["handle"] == v["invitee_handle"]
-            assert registrations[v["invitee_id"]]["phone_number"] == v["invitee_phone"]
-            projected_edges.append((v["inviter_handle"], v["invitee_handle"]))
-    assert sorted(e for e in projected_edges if None not in e) == sorted((e["inviter"], e["invitee"]) for e in edges)
-    safe = await asyncio.to_thread(operator_access_state)
-    assert not safe["verbose"]
-    assert {v["diagnostic_id"] for v in safe["invitations"]} == {v["diagnostic_id"] for v in invitations.values()}
-    for v in safe["invitations"]:
-        assert "code_words" not in v
-        assert "inviter_phone" not in v
-        assert all(v[field] is None or "*" in v[field] for field in ("recipient_phone", "invitee_phone"))
-    safe_json = json.dumps(safe)
-    assert all(words not in safe_json for words in invitations)
-    assert all(r["phone_number"] not in safe_json for r in registrations.values() if r["phone_number"])
-    # Handles are not masked: the safe lens names Users by them.
-    assert {CALLER_HANDLE, SEED_HANDLE, invitee_handle} <= {r["handle"] for r in safe["registrations"]}
-
-    # Renaming: three spins of three Dogwalk-chosen Handles; the caller picks one from any spin.
-    await mocks.send_live(transcript("input", "Can I get a new name?", 36000, 37000))
-    await mocks.send_live(delegation("del-r1", 37100))
-    await wait_for(outputs_back("r1-who"), 15)
-    offer = out("r1-offer")
-    assert offer["current"] == CALLER_HANDLE and offer["spins_left"] == 2 and offer["earlier_options"] == [], offer
-    options = offer["options"] + out("r1-offer2")["options"] + out("r1-offer3")["options"]
-    assert len(set(options)) == 9 and all(len(h.split()) == 2 and CALLER_HANDLE != h for h in options), options
-    assert out("r1-offer3")["earlier_options"] == offer["options"] + out("r1-offer2")["options"]
-    assert out("r1-bogus")["ok"] is False and "not offered" in out("r1-bogus")["error"], out("r1-bogus")
-    assert out("r1-offer4")["ok"] is False and "no spins left" in out("r1-offer4")["error"], out("r1-offer4")
-    renamed = offer["options"][1]
-    assert out("r1-set") | {"note": None} == {"ok": True, "handle": renamed, "previous": CALLER_HANDLE, "note": None}, out("r1-set")
-    assert out("r1-who")["handle"] == renamed, out("r1-who")
-    # Identity is unchanged: same User, its old Handle quarantined, its invitations still its own.
-    rows = await asyncio.to_thread(d1, f"""SELECT u.id, u.handle, r.user_id AS retired_by FROM users u
-        JOIN retired_handles r ON r.handle = '{CALLER_HANDLE}' WHERE u.handle = '{renamed}'""")
-    assert len(rows) == 1 and rows[0]["retired_by"] == rows[0]["id"], rows
-    renamed_state = await asyncio.to_thread(operator_access_state, True)
-    assert all(v["inviter_handle"] != CALLER_HANDLE for v in renamed_state["invitations"])
-    assert any(v["inviter_handle"] == renamed for v in renamed_state["invitations"])
-
-    # The bound invitee's call ends (the ritual here sends no AccountSid, so its enrollment could
-    # not run): news for the inviter's next call_started, settled only once that call has ended.
-    status, _ = await asyncio.to_thread(post, DEFAULT_LOCAL, "/voice/status", {
-        "From": BOUND_PHONE, "CallSid": "CA_INV_4", "CallStatus": "completed", "CallDuration": "40"}, LOCAL_TOKEN)
-    assert status == 204, status
-    return bound_handle
 
 
 def harness_count(*fragments: str) -> int:
@@ -3091,10 +2747,13 @@ async def run_turn_control(mocks: SocketMocks, sid: str, beats) -> None:
     await asyncio.sleep(2.5)  # past the failure burst
     assert "failed" not in beats()[redirected_at:], beats()[redirected_at:]
     assert not any("failed" in said for said in following_said(mocks)[said_at:]), following_said(mocks)[said_at:]
-    timed = [json.loads(row["detail"]) for row in await asyncio.to_thread(call_activity_rows, "CA_VOICE_TEST2", True)
-             if row["event"] == "voice.timing"]
-    # The Redirect aborted only the step under way.
-    assert [row["tool_call_id"] for row in timed if row.get("tool_status") == "interrupted"] == ["call_profile1"], timed
+    # Timing rows flush separately from activity. A failure-beat interval
+    # cannot establish that the batch containing the interrupt has arrived.
+    def interrupted_steps():
+        return [detail["tool_call_id"] for row in call_activity_rows("CA_VOICE_TEST2", True)
+                if row["event"] == "voice.timing" and (detail := json.loads(row["detail"])).get("tool_status") == "interrupted"]
+    await wait_for(interrupted_steps, 10)
+    assert interrupted_steps() == ["call_profile1"]
     await agent.text(sid, REDIRECTED_REPORT)
     await agent.finish(sid)
     await wait_for(lambda: harness_count(stopped, '"outcome":"completed"', REDIRECTED_REPORT) == 1, 10)
@@ -3342,16 +3001,7 @@ async def run_unobserved_end(restart) -> None:
     # this Opening says so, once, in place of the welcome written about the old Sandbox.
     await asyncio.to_thread(d1, f"""INSERT INTO sandbox_deletions (provider_id, user_id, reaped_at, next_attempt_at, deleted_at)
         SELECT 'mock-reaped-old', id, unixepoch() - 60, unixepoch(), unixepoch() FROM users WHERE home_phone = '{TEST_PHONE}'""")
-    # Also since the last call: a failed Roaming attempt, and a Voice Transfer yesterday on another
-    # call. This call's voice check never matched (it has none), so the Roaming notice is spoken but
-    # stays untold, and the profile notice is derived, never consumed.
-    await asyncio.to_thread(d1, f"""
-INSERT INTO voice_calls (call_sid, phone_number, status, started_at, last_activity_at, user_id)
-SELECT 'CA_VOICE_PROFILE', '{TEST_PHONE}', 'completed', unixepoch() - 86500, unixepoch() - 86400, id FROM users WHERE home_phone = '{TEST_PHONE}';
-INSERT INTO call_activity (call_sid, ts, source, direction, event, detail)
-VALUES ('CA_VOICE_PROFILE', unixepoch() - 86460, 'access', 'internal', 'reenrollment.replaced', '{{"outcome":"transferred"}}');
-INSERT INTO roaming_attempts (call_sid, user_id, phone_number, started_at, failures)
-SELECT 'CA_ROAM_FAIL3', id, '+15555550188', unixepoch() - 60, 1 FROM users WHERE home_phone = '{TEST_PHONE}';""")
+
     async with mocks.serving():
         body, webhook_identity, signature = signed_webhook("CA_VOICE_TEST3", "live-test-4")
         assert await asyncio.to_thread(post_webhook, body, webhook_identity, signature) == 204
@@ -3361,12 +3011,7 @@ SELECT 'CA_ROAM_FAIL3', id, '+15555550188', unixepoch() - 60, 1 FROM users WHERE
         assert cleared["content"].endswith(f"{REAPED_CLAUSE} Welcome back. Where to?"), cleared["content"]
         notice = await asyncio.to_thread(d1, "SELECT noticed_at FROM sandbox_deletions WHERE provider_id = 'mock-reaped-old'")
         assert notice[0]["noticed_at"] is not None, "the reap notice was not consumed, so a later Opening would repeat it"
-        assert cleared["content"].startswith("Caller ID unverified. Since your last call from home, someone failed the voice check as you "
-                                              "from another phone once. Your voice profile was given to a different voice yesterday. Dogwalk. "), cleared["content"]
-        untold = await asyncio.to_thread(d1, "SELECT noticed_at FROM roaming_attempts WHERE call_sid = 'CA_ROAM_FAIL3'")
-        assert untold[0]["noticed_at"] is None, "a call whose voice check never matched consumed the Roaming notice"
-        await asyncio.to_thread(d1, "DELETE FROM roaming_attempts WHERE call_sid = 'CA_ROAM_FAIL3'; "
-                                    "DELETE FROM call_activity WHERE call_sid = 'CA_VOICE_PROFILE'; DELETE FROM voice_calls WHERE call_sid = 'CA_VOICE_PROFILE'")
+
         await mocks.send_live(transcript("input", spoken[0], 0, 1500))
         await mocks.send_live(transcript("output", spoken[1], 1600, 2400))
         async with asyncio.timeout(10):
@@ -3485,8 +3130,7 @@ def main() -> int:
         asyncio.run(run_protocol(identity))
         asyncio.run(run_unobserved_end(restart))
         asyncio.run(pairing_claim_checks(identity))
-        user_reaping_checks(identity)
-        print("voice session delegation and User reaping checks passed")
+        print("Voice session and vouch checks passed")
         return 0
     except BaseException:
         # The known flake is one Worker call stalling under host load; these show which one.
@@ -3521,7 +3165,7 @@ def start_wrangler(wrangler: str) -> subprocess.Popen:
     process = subprocess.Popen(
         [
             wrangler,
-            "dev",
+            "dev", *PERSIST,
             "--port",
             str(WORKER_PORT),
             "--inspector-port",
@@ -3554,16 +3198,7 @@ def start_wrangler(wrangler: str) -> subprocess.Popen:
             f"ORCHESTRATOR_API_BASE:http://127.0.0.1:{ORCHESTRATOR_MOCK_PORT}/v1",
             "--var",
             f"ADMIN_PASSWORD:{LOCAL_ADMIN_PASSWORD}",
-            # Registration and invitation rituals here assume shadow Roaming, whatever wrangler.toml deploys.
-            "--var",
-            "ROAMING_ADMISSION:off",
-            # Rituals here register from one number more than once; user_reaping_checks reaps for real.
-            "--var",
-            "REGISTRATION_COOLDOWN_HOURS:0",
-            "--var",
-            "USER_REAP_MODE:reap",
-            # user_reaping_checks triggers the daily pass through /__scheduled.
-            "--test-scheduled",
+            "--var", "GUEST_AGENT_SECRET:TEST_GUEST",
         ],
         cwd=WORKER_DIR,
         stdout=WRANGLER_LOG.open("a"),
