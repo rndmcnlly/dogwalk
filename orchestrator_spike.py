@@ -258,7 +258,7 @@ class SessionManager:
                         session.interrupting.pop(pid, None)
             except Exception:   # the steer was admitted, so it must not be sent again
                 await self._reconcile_withdrawn(session, withdrawn)
-                delivery = "the interrupt failed, so the Agent reads this when the step under way ends instead; do not send it again"
+                delivery = "Guidance admitted, interrupt unconfirmed; do not send it again."
         return {"alias": alias, "when": when, "delivery": delivery,
                 "note": "Still the same Prompt Turn; one harness event arrives when it stops."}
 
