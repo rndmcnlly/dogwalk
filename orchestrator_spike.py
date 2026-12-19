@@ -578,7 +578,9 @@ class SessionManager:
         session = self.by_id.get(request.get("sessionID"))
         if not session or not request.get("id"):
             return
-        if any(p["request_id"] == request["id"] for p in session.permissions.values()):
+        if any(p["request_id"] == request["id"]
+               for group in (session.permissions, session.interrupting, session.checking)
+               for p in group.values()):
             return   # already presented: catch-up lists every pending request
         # The Agent's decisions are fixed; always is offered only with patterns it would save.
         save = [str(p) for p in request.get("save") or [] if p]

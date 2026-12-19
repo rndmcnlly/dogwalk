@@ -11,6 +11,22 @@ from orchestrator_spike import ManagedSession, SessionManager
 
 
 class PermissionRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_replayed_request_keeps_its_original_permission_id(self):
+        manager = SessionManager(".", asyncio.Queue())
+        s = ManagedSession("Maple", "remote")
+        manager.sessions[s.alias] = manager.by_id[s.session_id] = s
+        request = {"id": "a", "sessionID": "remote", "action": "test"}
+        manager._on_permission(request)
+        original = manager.events.get_nowait()["permission_id"]
+        withdrawn = manager._withdraw_permissions(s)
+        manager._on_permission(request)
+        manager._queue_verification(s, withdrawn)
+        manager._on_permission(request)
+        self.assertTrue(manager.events.empty())
+        manager.agent.request = AsyncMock(return_value={"data": [request]})
+        inspected = await manager.inspect_managed_session(s.alias)
+        self.assertEqual([p["permission_id"] for p in inspected["pending_permissions"]], [original])
+
     async def test_retry_only_inbox_and_defer_permission_read_after_lost_interrupt(self):
         manager = SessionManager(".", asyncio.Queue())
         s = ManagedSession("Maple", "remote")
