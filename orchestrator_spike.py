@@ -226,6 +226,7 @@ class SessionManager:
         # next one at once (OpenCode 2.2.7), and an interrupt would only stop it unresumed. See the
         # Worker's steerPromptTurn, also for why steering an ended turn fails rather than beginning one.
         ended = session.execution_ended
+        execution, turn = session.executions, session.current
         steer = {"session_id": session.session_id, "when": when, "guidance": guidance, "inbox_id": None}
         self.steers.append(steer)
         try:
@@ -240,16 +241,17 @@ class SessionManager:
             pending = [] if ended else (await self.agent.request("GET", f"{self._path(session)}/inbox"))["data"]
         except Exception:
             pending = []
-        if steer in self.steers and not session.execution_ended and any(i["id"] == steer["inbox_id"] for i in pending):
+        if (steer in self.steers and session.running and session.current is turn and session.executions == execution
+                and not session.execution_ended and any(i["id"] == steer["inbox_id"] for i in pending)):
             delivery = "Interrupt requested with resume."
             withdrawn = self._withdraw_permissions(session)   # the interrupt ends them too
             try:
                 result = await self.agent.request("POST", f"{self._path(session)}/interrupt?resume=true")
                 if result.get("interrupted") is False:
-                    session.permissions.update(withdrawn)
+                    await self._reconcile_withdrawn(session, withdrawn)
                     delivery = "Nothing was under way to interrupt. Guidance admitted; do not resend."
             except Exception:   # the steer was admitted, so it must not be sent again
-                session.permissions.update(withdrawn)
+                await self._reconcile_withdrawn(session, withdrawn)
                 delivery = "the interrupt failed, so the Agent reads this when the step under way ends instead; do not send it again"
         return {"alias": alias, "when": when, "delivery": delivery,
                 "note": "Still the same Prompt Turn; one harness event arrives when it stops."}
@@ -289,9 +291,21 @@ class SessionManager:
         try:
             await self.agent.request("POST", f"{self._path(s)}/interrupt")
         except Exception:   # not interrupted: its Permission Requests are still pending
-            s.permissions.update(withdrawn)
+            await self._reconcile_withdrawn(s, withdrawn)
             raise
         return {"alias": alias, "note": "Cancellation requested; the stop event confirms it."}
+
+    async def _reconcile_withdrawn(self, session: ManagedSession, withdrawn: dict[str, dict]) -> None:
+        if not withdrawn:
+            return
+        try:
+            listed = await self.agent.request("GET", f"{self._path(session)}/permission")
+            pending = {item["id"] for item in listed["data"]}
+        except Exception:
+            return  # reconnect will reconcile; avoid presenting stale options
+        for pid, item in withdrawn.items():
+            if item["request_id"] in pending and not any(p["request_id"] == item["request_id"] for p in session.permissions.values()):
+                session.permissions[pid] = item
 
     async def resolve_permission(self, alias: str, permission_id: str, option_id: str) -> dict:
         s = self._get(alias)

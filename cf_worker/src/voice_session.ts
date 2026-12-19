@@ -1430,7 +1430,9 @@ export class VoiceSession {
   // Turn for its prompts and steering, otherwise the Voice Call snapshot at send time) or a new
   // root when there is neither, sent as a W3C traceparent header.
   private async agentFetch(method: "GET" | "POST" | "DELETE", path: string, body?: Record<string, unknown>,
-    { timeoutMs = 30_000, parent = this.callTrace }: { timeoutMs?: number; parent?: TraceContext | null } = {}): Promise<Record<string, any>> {
+    { timeoutMs = 30_000, parent = this.callTrace, beforeSend }: {
+      timeoutMs?: number; parent?: TraceContext | null; beforeSend?: () => void;
+    } = {}): Promise<Record<string, any>> {
     const sandboxId = this.sandboxId;
     if (!sandboxId || this.revoked) throw new Error("sandbox ID is unavailable");
     const context = parent ? childOf(parent) : newRootContext();
@@ -1446,15 +1448,18 @@ export class VoiceSession {
     const started = Date.now();
     let response: Response;
     try {
-      response = await this.throughGateway(sandboxId, method === "GET", (preview) => fetch(new URL(path, preview.url).toString(), {
-        method,
-        headers: {
-          ...gatewayHeaders(preview), traceparent: formatTraceparent(context),
-          ...(body ? { "content-type": "application/json" } : {}),
-        },
-        body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(timeoutMs),
-      }));
+      response = await this.throughGateway(sandboxId, method === "GET", (preview) => {
+        beforeSend?.();  // including after preview refresh
+        return fetch(new URL(path, preview.url).toString(), {
+          method,
+          headers: {
+            ...gatewayHeaders(preview), traceparent: formatTraceparent(context),
+            ...(body ? { "content-type": "application/json" } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      });
     } catch (error) {
       this.timing("agent.received", { ...fields, error: true, ms: Date.now() - started }, Date.now(), this.completionScope(scope));
       throw error;
@@ -3812,7 +3817,14 @@ export class VoiceSession {
   }
 
   private async executeOrchestratorToolInner(item: Record<string, any>, turn: number): Promise<unknown> {
-    if (this.revoked || !await this.activeIdentity() || !this.liveAttached) return { ok: false, error: "No active call." };
+    const call = this.liveSessionId;
+    if (!call || !await this.activeIdentity() || this.revoked || !this.liveAttached || this.liveSessionId !== call)
+      return { ok: false, error: "No active call." };
+    const checkRequest = () => {
+      if (this.liveSessionId !== call || !this.liveAttached || this.revoked || this.callerTurn !== turn ||
+          this.heard.some(w => !w.taken && w.role === "caller"))
+        throw new AgentRequestError(409, null, "Request superseded. Prompt withheld; check current sessions and the latest request.");
+    };
     let args: Record<string, unknown> = {};
     try {
       args = JSON.parse(String(item.arguments ?? "{}"));
@@ -3840,21 +3852,20 @@ export class VoiceSession {
           if (await this.mentionsKnownPhone(prompt)) {
             throw new Error("the prompt contains a phone number; phone numbers never go to Agents, so leave it out");
           }
-          if (turn !== this.callerTurn) throw new Error("Request superseded. Read the correction before starting.");
+          checkRequest();
           if (args.create_in != null) {
             await this.createManagedSession(alias, requiredString(args, "create_in"));
-            if (turn !== this.callerTurn || !this.liveAttached || this.revoked || this.heard.some(w => !w.taken && w.role === "caller"))
-              throw new Error("Session created but prompt withheld. Check the latest request.");
+            checkRequest();
           }
-          result = await this.beginPromptTurn(alias, prompt);
+          result = await this.beginPromptTurn(alias, prompt, checkRequest);
           break;
         }
         case "steer_prompt_turn":
           if (await this.mentionsKnownPhone(requiredString(args, "guidance"))) {
             throw new Error("the guidance contains a phone number; phone numbers never go to Agents, so leave it out");
           }
-          if (turn !== this.callerTurn) throw new Error("Request superseded. Read the correction before steering.");
-          result = await this.steerPromptTurn(requiredString(args, "alias"), requiredString(args, "guidance"));
+          checkRequest();
+          result = await this.steerPromptTurn(requiredString(args, "alias"), requiredString(args, "guidance"), checkRequest);
           break;
         case "inspect_managed_session":
           result = this.publicSession(this.sessionByAlias(requiredString(args, "alias")));
@@ -4056,7 +4067,7 @@ export class VoiceSession {
     return session.turnTrace = { ...newRootContext(), link: this.callTrace };
   }
 
-  private async beginPromptTurn(alias: string, prompt: string): Promise<Record<string, unknown>> {
+  private async beginPromptTurn(alias: string, prompt: string, checkRequest: () => void): Promise<Record<string, unknown>> {
     const session = this.sessionByAlias(alias);
     if (session.sessionState !== "ready") throw new Error(`${session.alias} is not ready`);
     if (session.turnState === "in_progress") {
@@ -4068,6 +4079,7 @@ export class VoiceSession {
     const startedMs = session.turnStartedAt!;
     try {
       await this.persistSessions();
+      checkRequest();
     } catch (error) {
       await this.failUndelivered(session, turnTrace, startedMs, error);
       throw error;
@@ -4079,7 +4091,8 @@ export class VoiceSession {
     // The Orchestrator writes the full engineering brief; it goes to the Agent unwrapped.
     let ambiguous = false;
     try {
-      await this.agentFetch("POST", `/api/session/${encodeURIComponent(session.agentSessionId)}/prompt`, { text: prompt }, { parent: turnTrace });
+      await this.agentFetch("POST", `/api/session/${encodeURIComponent(session.agentSessionId)}/prompt`, { text: prompt },
+        { parent: turnTrace, beforeSend: checkRequest });
     } catch (error) {
       // An answer refusing the prompt (AgentRequestError) proves it was not admitted. A timeout or
       // lost connection does not: if the session is running now, the prompt was admitted and
@@ -4120,7 +4133,7 @@ export class VoiceSession {
   // turn ended (turnFromSteer). Steering a turn that has already ended here fails instead: the
   // Orchestrator has heard turn_stopped, and guidance written as a correction to work under way
   // is a poor assignment, so it is told to begin a turn with a proper brief.
-  private async steerPromptTurn(alias: string, guidance: string): Promise<Record<string, unknown>> {
+  private async steerPromptTurn(alias: string, guidance: string, checkRequest: () => void): Promise<Record<string, unknown>> {
     const when = "now";
     const session = this.sessionByAlias(alias);
     this.notifyOnly.delete(session);
@@ -4141,7 +4154,7 @@ export class VoiceSession {
     this.steers.push(steer);
     let admitted: Record<string, any>;
     try {
-      admitted = await this.agentFetch("POST", `${path}/prompt`, { text: guidance, delivery: "steer" }, { parent });
+      admitted = await this.agentFetch("POST", `${path}/prompt`, { text: guidance, delivery: "steer" }, { parent, beforeSend: checkRequest });
     } catch (error) {
       if (!steer.inboxId) this.steers = this.steers.filter((item) => item !== steer);
       throw error;
@@ -4165,12 +4178,12 @@ export class VoiceSession {
       try {
         interrupted = (await this.agentFetch("POST", `${path}/interrupt?resume=true`, undefined, { parent })).interrupted !== false;
         if (!interrupted) {
-          this.restorePermissions(withdrawn);
+          await this.reconcileWithdrawn(session, withdrawn);
           delivery = "Nothing was under way to interrupt. Guidance admitted; do not resend.";
         }
       } catch (error) {
         // The steer was admitted: the model must not send it again. It lands at the next step.
-        this.restorePermissions(withdrawn);
+        await this.reconcileWithdrawn(session, withdrawn);
         await this.record("agent.turn.redirect_failed", { alias: session.alias, message: errorMessage(error) });
         delivery = "Guidance admitted, interrupt unconfirmed; do not send it again.";
       }
@@ -4660,15 +4673,25 @@ export class VoiceSession {
 
   // Before an interrupt that ends the Permission Requests its step waits on: they are forgotten
   // first, so the permission.replied it causes is not taken for another client's answer, and
-  // restored if the interrupt fails, since they are then still pending.
+  // reconciled if the interrupt fails, since another client may also have answered.
   private withdrawPermissions(session: ManagedSession): PendingPermission[] {
     const withdrawn = Array.from(this.permissions.values()).filter((permission) => permission.sessionId === session.id);
     for (const permission of withdrawn) this.permissions.delete(permission.requestId);
     return withdrawn;
   }
 
-  private restorePermissions(withdrawn: PendingPermission[]): void {
-    for (const permission of withdrawn) this.permissions.set(permission.requestId, permission);
+  private async reconcileWithdrawn(session: ManagedSession, withdrawn: PendingPermission[]): Promise<void> {
+    if (!withdrawn.length) return;
+    // Serialize the read with replies. A later reply queued during the read
+    // removes the request again. Never recreate an option on a failed lookup.
+    const reconcile = this.agentEventChain.then(async () => {
+      const listed = await this.agentFetch("GET", `/api/session/${encodeURIComponent(session.agentSessionId)}/permission`);
+      if (this.sessions.get(session.id) !== session || !Array.isArray(listed.data)) return;
+      const pending = new Set(listed.data.map((item: any) => item.id));
+      for (const p of withdrawn) if (pending.has(p.requestId)) this.permissions.set(p.requestId, p);
+    });
+    this.agentEventChain = reconcile.catch(() => undefined);
+    await this.agentEventChain;
   }
 
   // A bare interrupt leaves steering parked in the inbox for the session's next execution, so
@@ -4695,7 +4718,7 @@ export class VoiceSession {
       await this.agentFetch("POST", `/api/session/${encodeURIComponent(session.agentSessionId)}/interrupt`, undefined,
         { parent: session.turnTrace ?? null });
     } catch (error) {
-      this.restorePermissions(withdrawn);
+      await this.reconcileWithdrawn(session, withdrawn);
       throw error;
     }
   }
