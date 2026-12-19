@@ -536,6 +536,8 @@ User input added to a running Prompt Turn to correct or extend it, at one of two
 
 Neither starts a new Prompt Turn. Cancelling a Prompt Turn discards Steering not yet delivered.
 
+Voice Steering requests a Redirect for both additions and corrections. If delivery already occurred or the interrupt fails, the Voice Agent must distinguish admission from delivery and avoid resending guidance.
+
 **Not:** Cancelling a Prompt Turn, or beginning a follow-up Prompt Turn.
 
 ### Assignment
@@ -558,11 +560,17 @@ The first prompt content Dogwalk constructs from the User's Assignment plus role
 
 A concise, User-safe projection of current Agent events: tool calls (kind, status, locations, timing), the Agent Plan, the Agent's interim remarks (message text between tool calls), and Steering or prompts that arrived from a co-present client. Activity is observable progress, not private reasoning and not a second Agent turn; thought chunks are never projected. Dogwalk keeps Activity structured and turns it into speech or inspection results at the point of use.
 
+### Current Activity
+
+The latest observation for each attached Managed Session, including those outside Following. Elapsed time since a phase began and age of the last evidence answer different questions. A reconnect invalidates open phases. Silence establishes no outcome. A bounded snapshot accompanies each Session Orchestrator request without waking it.
+
+A simple Handoff can end with a deterministic admission acknowledgment. When the User requests only notification, a verified completion while still Following on the same call can be announced once and recorded without waking the Session Orchestrator. Failed or cancelled turns, background Attention and summaries retain their normal wake.
+
 ### Followed Session
 
 **Context:** Voice Interaction
 
-The one Managed Session, if any, whose Activity the Voice Agent keeps up with during a Voice Call. Beginning a Prompt Turn follows that session; following another replaces it; Stop Following leaves it working unobserved. Following lasts for one Voice Call and survives the followed session's Prompt Turn ending.
+The one Managed Session, if any, eligible for Progress Beat narration during a Voice Call. Beginning a Prompt Turn follows that session; following another replaces it; Stop Following ends narration while local observation continues. Following lasts for one Voice Call and survives the followed session's Prompt Turn ending.
 
 Following observes; it never directs the Agent.
 

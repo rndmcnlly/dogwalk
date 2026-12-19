@@ -154,6 +154,8 @@ class ManagedSession:
     state: str = "ready"                 # creating | ready | closing | closed | unavailable
     turns: list[PromptTurn] = field(default_factory=list)
     permissions: dict[str, dict] = field(default_factory=dict)  # local id -> {request_id, title, options}
+    checking: dict[str, dict] = field(default_factory=dict)  # withdrawn, awaiting a verified list
+    interrupting: dict[str, dict] = field(default_factory=dict)  # interrupt result still unknown
     tools: dict[str, str] = field(default_factory=dict)         # tool call id -> name
     undelivered: dict[str, str] = field(default_factory=dict)  # inbox id -> text, from every client's inbox events
     executions: int = 0                  # executions started, or found running on catch-up: a turn-end check's fence
@@ -175,6 +177,7 @@ class SessionManager:
         self.by_id: dict[str, ManagedSession] = {}
         self.agent = AgentConnection(self._on_event, self.catch_up)
         self.permission_ids = itertools.count(1)
+        self.permission_reads: list[set[str]] = []
         # Steering of ours not yet read: {session_id, when, guidance, inbox_id}; inbox_id is None until
         # the admission answers or its inbox.enqueued arrives (matched by text), whichever is first.
         self.steers: list[dict] = []
@@ -217,9 +220,8 @@ class SessionManager:
         return {"alias": alias, "turn": turn.number, "state": "in_progress",
                 "note": "Started, not completed. A harness event arrives when it stops."}
 
-    async def steer_prompt_turn(self, alias: str, guidance: str, when: str) -> dict:
-        if when not in ("next_step", "now"):
-            return {"error": "when must be next_step or now"}
+    async def steer_prompt_turn(self, alias: str, guidance: str) -> dict:
+        when = "now"
         session = self._get(alias)
         if not session.running:
             return {"error": f"{alias} has no running Prompt Turn to steer; use begin_prompt_turn to give it new work"}
@@ -227,6 +229,7 @@ class SessionManager:
         # next one at once (OpenCode 2.2.7), and an interrupt would only stop it unresumed. See the
         # Worker's steerPromptTurn, also for why steering an ended turn fails rather than beginning one.
         ended = session.execution_ended
+        execution, turn = session.executions, session.current
         steer = {"session_id": session.session_id, "when": when, "guidance": guidance, "inbox_id": None}
         self.steers.append(steer)
         try:
@@ -236,24 +239,42 @@ class SessionManager:
                 self.steers.remove(steer)
             raise
         steer["inbox_id"] = steer["inbox_id"] or admitted.get("data", {}).get("id")
-        delivery = ("the step under way was interrupted; the Agent resumes with this at once" if when == "now"
-                    else "the Agent reads this when the step under way ends")
-        if ended:
-            delivery = "the Agent had just finished its last step, so it started on this at once"
-        elif when == "now":
+        delivery = "Guidance admitted; delivery unconfirmed. No interrupt sent. Do not resend."
+        # Retry the read only, never either mutation. This is the local text harness.
+        pending = []
+        for _ in range(2):
+            if (ended or not steer["inbox_id"] or steer not in self.steers or session.current is not turn
+                    or session.executions != execution or session.execution_ended or not session.running):
+                break
+            try:
+                async with asyncio.timeout(1):
+                    listed = await self.agent.request("GET", f"{self._path(session)}/inbox")
+                if isinstance(listed.get("data"), list):
+                    pending = listed["data"]
+                    break
+            except Exception:
+                continue
+        if (steer in self.steers and session.running and session.current is turn and session.executions == execution
+                and not session.execution_ended and any(isinstance(i, dict) and i.get("id") == steer["inbox_id"] for i in pending)):
+            delivery = "Interrupt requested with resume."
             withdrawn = self._withdraw_permissions(session)   # the interrupt ends them too
             try:
                 result = await self.agent.request("POST", f"{self._path(session)}/interrupt?resume=true")
                 if result.get("interrupted") is False:
-                    delivery = "nothing was under way to interrupt; the Agent reads this at once"
+                    self._queue_verification(session, withdrawn)
+                    delivery = "Nothing was under way to interrupt. Guidance admitted; do not resend."
+                else:
+                    for pid in withdrawn:
+                        session.interrupting.pop(pid, None)
             except Exception:   # the steer was admitted, so it must not be sent again
-                session.permissions.update(withdrawn)
-                delivery = "the interrupt failed, so the Agent reads this when the step under way ends instead; do not send it again"
+                self._queue_verification(session, withdrawn)
+                delivery = "Guidance admitted, interrupt unconfirmed; do not send it again."
         return {"alias": alias, "when": when, "delivery": delivery,
                 "note": "Still the same Prompt Turn; one harness event arrives when it stops."}
 
     async def inspect_managed_session(self, alias: str) -> dict:
         s = self._get(alias)
+        await self._reconcile_withdrawn(s, s.checking)
         t = s.current
         return {"alias": alias, "state": s.state,
                 "current_turn": None if not t else {
@@ -285,14 +306,56 @@ class SessionManager:
                     raise
         withdrawn = self._withdraw_permissions(s)
         try:
-            await self.agent.request("POST", f"{self._path(s)}/interrupt")
+            result = await self.agent.request("POST", f"{self._path(s)}/interrupt")
+            if result.get("interrupted") is False:
+                await self._reconcile_withdrawn(s, withdrawn)
+            else:
+                for pid in withdrawn:
+                    s.interrupting.pop(pid, None)
         except Exception:   # not interrupted: its Permission Requests are still pending
-            s.permissions.update(withdrawn)
+            await self._reconcile_withdrawn(s, withdrawn)
             raise
         return {"alias": alias, "note": "Cancellation requested; the stop event confirms it."}
 
+    def _queue_verification(self, session: ManagedSession, withdrawn: dict[str, dict]) -> None:
+        # Inspection, resolution and catch-up verify these before exposing options.
+        for pid, item in withdrawn.items():
+            if session.interrupting.pop(pid, None) is item:
+                session.checking[pid] = item
+            else:  # reply arrived before the interrupt failure
+                self._permission_gone(session, pid)
+
+    async def _reconcile_withdrawn(self, session: ManagedSession, withdrawn: dict[str, dict]) -> None:
+        if withdrawn is not session.checking:
+            self._queue_verification(session, withdrawn)
+        snapshot = session.checking.copy()
+        if not snapshot:
+            return
+        try:
+            listed = await self.agent.request("GET", f"{self._path(session)}/permission")
+            pending = {item["id"] for item in listed["data"]}
+        except Exception:
+            return  # inspect or resolve retries without exposing stale options
+        self._apply_permission_list(session, snapshot, pending)
+
+    def _permission_gone(self, session: ManagedSession, pid: str) -> None:
+        self.events.put_nowait({"kind": "permission_no_longer_pending", "alias": session.alias, "permission_id": pid})
+
+    def _apply_permission_list(self, session: ManagedSession, snapshot: dict[str, dict], pending: set[str]) -> None:
+        for pid, item in snapshot.items():
+            if session.checking.get(pid) is not item:
+                continue  # reply received while the read was in flight
+            del session.checking[pid]
+            if item["request_id"] not in pending:
+                self._permission_gone(session, pid)
+            elif not any(p["request_id"] == item["request_id"] for p in session.permissions.values()):
+                session.permissions[pid] = item
+
     async def resolve_permission(self, alias: str, permission_id: str, option_id: str) -> dict:
         s = self._get(alias)
+        await self._reconcile_withdrawn(s, s.checking)
+        if permission_id in s.checking:
+            return {"error": "Permission status unavailable; no decision sent"}
         p = s.permissions.get(permission_id)
         if not p:
             return {"error": "Unknown permission_id"}
@@ -324,6 +387,7 @@ class SessionManager:
                         raise
                     s.state = "unavailable"
                     s.permissions.clear()
+                    s.checking.clear()
                     continue
                 running = bool(active.get(s.session_id))
                 if running:   # an execution whose start may have been missed: a turn-end check in flight is stale
@@ -337,13 +401,22 @@ class SessionManager:
                 elif running and not s.running:
                     self._start_turn(s)
                     self.events.put_nowait({"kind": "turn_started_elsewhere", "alias": s.alias})
-                pending = (await self.agent.request("GET", f"{self._path(s)}/permission")).get("data") or []
+                checking, presented = s.checking.copy(), s.permissions.copy()
+                known = {p["request_id"] for p in [*checking.values(), *presented.values(), *s.interrupting.values()]}
+                # Even a request we never saw can be answered during this GET.
+                self.permission_reads.append(known)
+                try:
+                    pending = (await self.agent.request("GET", f"{self._path(s)}/permission"))["data"]
+                finally:
+                    self.permission_reads = [read for read in self.permission_reads if read is not known]
                 held = {p.get("id") for p in pending}
-                for pid, p in list(s.permissions.items()):   # answered while away, here or elsewhere
-                    if p["request_id"] not in held:
+                self._apply_permission_list(s, checking, held)
+                for pid, p in presented.items():
+                    if s.permissions.get(pid) is p and p["request_id"] not in held:
                         del s.permissions[pid]
                 for request in pending:
-                    self._on_permission(request)
+                    if request["id"] not in known:
+                        self._on_permission(request)
             log("agent", "caught up after reconnecting", DIM)
         except Exception as exc:
             log("agent", f"catch-up failed: {exc}", YELLOW)
@@ -376,6 +449,7 @@ class SessionManager:
         # Forgotten before an interrupt that ends them, so the permission.replied it causes is not
         # taken for another client's answer; the caller restores them if the interrupt fails.
         withdrawn = dict(session.permissions)
+        session.interrupting.update(withdrawn)
         session.permissions.clear()
         return withdrawn
 
@@ -504,7 +578,9 @@ class SessionManager:
         session = self.by_id.get(request.get("sessionID"))
         if not session or not request.get("id"):
             return
-        if any(p["request_id"] == request["id"] for p in session.permissions.values()):
+        if any(p["request_id"] == request["id"]
+               for group in (session.permissions, session.interrupting, session.checking)
+               for p in group.values()):
             return   # already presented: catch-up lists every pending request
         # The Agent's decisions are fixed; always is offered only with patterns it would save.
         save = [str(p) for p in request.get("save") or [] if p]
@@ -519,8 +595,17 @@ class SessionManager:
                                 "permission_id": pid, "title": title, "options": options})
 
     def _on_permission_replied(self, data: dict) -> None:
+        for read in self.permission_reads:
+            read.add(data["requestID"])
         # One Dogwalk sent was forgotten before sending, so a request still held was answered elsewhere.
         for session in self.sessions.values():
+            for pid, p in list(session.interrupting.items()):
+                if p["request_id"] == data.get("requestID"):
+                    del session.interrupting[pid]
+            for pid, p in list(session.checking.items()):
+                if p["request_id"] == data.get("requestID"):
+                    del session.checking[pid]
+                    self._permission_gone(session, pid)
             for pid, p in list(session.permissions.items()):
                 if p["request_id"] == data.get("requestID"):
                     del session.permissions[pid]
@@ -581,9 +666,7 @@ mention voice, phones, or this orchestration; the Agent should see an ordinary c
 inspection. Outcome `completed` means the Agent stopped normally, not that the work is correct; \
 say what was verified versus merely claimed.
 - To correct or add to a running turn, steer it with steer_prompt_turn rather than cancelling and \
-beginning again, which throws away the work under way. Choose when: next_step for additions and \
-corrections that can wait for the step under way, now when the User wants it to stop what it is \
-doing and do something else. Steering goes to the Agent, so write the guidance as you would a \
+beginning again. Steering requests an immediate Redirect. Write the guidance as you would a \
 prompt. Cancelling discards steering the Agent has not yet read. turn_started_by_steer means your \
 steering reached the session just after its turn stopped: the Agent began a new turn with it.
 - Cancelling a Prompt Turn is not closing a session or deleting history.
@@ -612,9 +695,8 @@ TOOLS = [
     fn("create_managed_session", "Create a new Managed Session; returns its alias.", {}, []),
     fn("begin_prompt_turn", "Send an engineering prompt to a Managed Session whose turn is not running. Returns immediately. To correct or add to work already running, use steer_prompt_turn.", {"alias": S, "prompt": S}, ["alias", "prompt"]),
     fn("steer_prompt_turn", "Correct or add to a session's running Prompt Turn without cancelling it: the work so far is kept, no new turn starts, and the turn's end still arrives as one event.",
-       {"alias": S, "guidance": {"type": "string", "description": "The complete correction or addition, written for the Agent the way a coworker would say it"},
-        "when": {"type": "string", "enum": ["next_step", "now"], "description": "next_step: the Agent finishes the step under way, then reads this; for additions and corrections that can wait a moment. now: interrupts the step under way, and the Agent resumes at once with this; for \"stop, do this instead\"."}},
-       ["alias", "guidance", "when"]),
+       {"alias": S, "guidance": {"type": "string", "description": "The complete correction or addition. Requests an immediate Redirect."}},
+       ["alias", "guidance"]),
     fn("inspect_managed_session", "Read current projected state of one session.", {"alias": S}, ["alias"]),
     fn("list_managed_sessions", "List known Managed Sessions.", {}, []),
     fn("cancel_prompt_turn", "Stop the current Prompt Turn; the session stays available.", {"alias": S}, ["alias"]),

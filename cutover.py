@@ -84,14 +84,13 @@ def retire(client, approved, read_rows=assignments):
 
 def receipts(client, approved):
     """A successful delete request alone is insufficient. Refuse incomplete cleanup."""
-    from daytona.v2 import NotFoundError
     for provider, (_, identity) in approved.items():
-        try:
-            sandbox = client.get(provider)
-        except NotFoundError:
-            continue
+        # Require an identifiable tombstone. A missing lookup cannot prove
+        # ownership or distinguish deletion from a change of project.
+        sandbox = client.get(provider)
         verify(sandbox, provider, identity)
-        if sandbox.state != "deleted":
+        # Daytona 2.2.0 normalizes the wire status "deleted" to "destroyed".
+        if (sandbox.state, sandbox.raw_state) != ("destroyed", "deleted"):
             raise RuntimeError("Deletion not confirmed")
     page = client.search(labels=MANAGED, limit=100)
     if page.items or page.total or page.next_cursor:

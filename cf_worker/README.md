@@ -339,6 +339,29 @@ the menu's restart), `pair_browser`
 arrive mid-loop are injected before its next model call, so corrections steer
 work in flight. Its context persists in Durable Object storage across calls;
 between calls, events accumulate but the model does not run.
+
+**Current Activity.** Each Responses step gets one request-local snapshot of up
+to eight attached sessions (Followed first, then running). `omitted` counts
+the rest. Inspection can supply more detail locally. Following controls
+narration. Events alone never stream this snapshot to the Voice Frontend.
+Tool and phase durations start on Worker receipt. `evidence_age_seconds`
+measures the latest observation separately. Unknown times are null. A fresh
+connection discards transient phases; history cannot establish an open tool.
+OpenCode stays pinned to 2.2.7. In the 2.6.4 replay, `step.started` arrives
+late, so only matching `started` and `step.first-token.created` on the Agent
+clock give first-output latency. `step.streamed` can precede tool settlement.
+
+`begin_prompt_turn` can create a new alias with `create_in`. Only a single
+eligible begin on a Handoff gets a direct acknowledgment. `feedback: notify`
+requests a completion signal only; summaries and decisions still use the
+Orchestrator. Voice Steering queues guidance, checks that the item is still
+pending, then requests an interrupt with resume. A lost interrupt response
+does not justify a second submission.
+
+Run `node --test cf_worker/current_activity_test.mjs` from the repo root for
+the event replays. `run_fast_feedback` in `voice_session_test.py` counts
+Responses requests and gateway reads using local mocks.
+
 `compact_context` (optional `focus`, at most 500 characters) returns at once: it
 appends a neutral commentary telling the caller the Voice Agent is tidying its
 notes, and once its step is answered it snapshots the context and starts the
