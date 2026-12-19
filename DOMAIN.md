@@ -330,6 +330,14 @@ Replacement after explicit provider-side deletion is exceptional reconciliation.
 Paused and stopped Sandboxes retain identity and durable filesystem state and
 are resumed in place, until reaped (see Identity and Hosting Lifecycle).
 
+Hanging up leaves runnable Prompt Turns working. Dogwalk keeps the current
+Sandbox awake while it can verify that work and protects it from routine
+maintenance and inactivity reaping. A Permission Request still requires a
+decision. If every remaining turn is waiting for one, the Sandbox can pause;
+the next call resumes it and reconciles outstanding requests. A waiting turn
+must never put another runnable turn to sleep. Loss of the last Vouch still
+withdraws access immediately.
+
 A reaped assignment keeps its row with no provider ID and the state `reaped`,
 so the next call provisions a fresh Sandbox exactly as after a replacement. Any
 refresh of an assignment from the provider applies only while the assignment

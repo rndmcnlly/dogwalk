@@ -114,6 +114,7 @@ def calls_in_progress() -> list[str]:
 
 
 def active_ids() -> set[str]:
+    """Maintenance-eligible assignments only: no live call or protected Agent work."""
     return set(admin_read("active-assignments"))
 
 
@@ -246,7 +247,7 @@ def refresh(wait_minutes: float, patch: bool = False, apply: bool = False) -> No
         finally:
             sandbox.refresh_data()
             if sandbox.id not in active_ids():
-                print("skipping withdrawn assignment")
+                print("skipping busy or withdrawn assignment")
             elif sandbox.state != "started":
                 print(f"sandbox {sandbox.id[:12]} is {sandbox.state}; the Durable Object is already free to reload")
             elif patched:

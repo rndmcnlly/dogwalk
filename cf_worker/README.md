@@ -72,9 +72,8 @@ how much of the budget is used once the month passes 75%; and a refused accept n
 or the credit balance. Apply `migrations/2026-11-18-spend.sql` remotely before deploying; it
 carries in the $58.45 the Platform showed for November before the ledger existed.
 
-`DOGWALK_IDENTITY_SECRET` should be a stable random value. Changing it prevents
-recovery by provider label for assignments that have not yet stored a Daytona
-ID.
+`DOGWALK_IDENTITY_SECRET` signs SIP context. Rotation invalidates in-flight
+context. Provider labels use the random User identity stored in D1.
 
 Set `OPENAI_PROJECT_ID` in `wrangler.toml`. In the matching OpenAI project,
 subscribe `https://dogwalk.tools/openai/live` to `live.transport.incoming` and
@@ -116,13 +115,40 @@ which the adapter reads as 404. On the next registered call that atomically clea
 reference and starts idempotent replacement provisioning. The User is
 retained; the deleted sandbox's files and Agent-held session history are not.
 
-Normal user sandboxes are not disposable. They pause after 15 idle minutes (an open
-Agent event WebSocket counts as activity), keeping memory as well as disk, and are never
-deleted by Daytona. Daytona also limits a run to 24 hours, then pauses; each call restarts
-that limit. Nothing but a call wakes one (`wake_on_request` is off). A call resumes that same
+Sandboxes pause after 15 idle minutes, keeping memory as well as disk. Daytona also
+sets a 24-hour run deadline. Nothing but a call wakes one (`wake_on_request` is off). A call resumes that same
 Sandbox, usually within a few seconds, with the Agent's processes, files, and session
 history, until Dogwalk reaps it (below). Replacement otherwise occurs only after explicit
 provider-side deletion or the caller's confirmed recovery replacement.
+
+### Unattended Prompt Turns
+
+Daytona [does not count background processes as activity](https://www.daytona.io/docs/en/sandboxes/).
+The [v2 SDK](https://github.com/daytona/clients/blob/main/sdk-python/src/daytona/v2/sandbox.py)
+documents two independent clocks. The existing 30-second VoiceSession alarm sends
+`POST /sandboxes/{id}/reset-idle-timer` every five minutes and re-anchors the
+wall-clock deadline with `PATCH /sandboxes/{id}/lifecycle-policy` (`timeout_seconds: 86400`)
+every twelve hours. The first alarm after reconstruction can renew both early.
+Never rely on WebSocket heartbeats for either clock.
+
+During a call the caller keeps the Sandbox awake. Otherwise check active membership,
+the exact assignment, running provider state and OpenCode `/api/session/active`.
+After a disconnect or object restart, reconnect and reconcile from the Agent before
+renewing. Never automatically submit another prompt, answer a Permission Request,
+or start a paused machine. One runnable Managed Session suffices. If all remaining
+turns await permission, stop monitoring and allow idle pause; a call resumes the
+same VM and rereads pending requests. Unmanaged background scripts have no guarantee.
+After ten minutes without verification, stop retrying until another call. Provider
+failures, alarm delays, exhausted credit and quota limits can still interrupt work.
+
+D1 `sandbox_assignments.work_until` protects work for twenty minutes from admission
+or the last renewal. Maintenance skips protected assignments and live calls. The
+daily reap checks protection again in the atomic detach. Suspension lets the
+protection expire; successful completion clears it when the last turn ends.
+The operator still needs a maintenance freeze for a race-free cutover.
+Run `node --test cf_worker/unattended_test.mjs` and
+`node --experimental-strip-types cf_worker/daytona_test.ts` for accelerated
+clock and provider request checks. These tests use simulated providers.
 
 ### Sandbox Reaping
 
@@ -200,12 +226,15 @@ UTC following a deploy. Locally, `wrangler dev --test-scheduled` exposes
 
 From the repository root, `uv run --script deploy.py` deploys with the `cf`
 `personal` profile and then refreshes the VoiceSession Durable Object. A Durable
-Object keeps running its starting code while it holds the outbound ACP
+Object keeps running its starting code while it holds the outbound Agent event
 WebSocket, so a plain `wrangler deploy` leaves calls on the old version. The
-script waits until no call is in progress, then stops the Sandbox so the object
+script waits until no call is in progress, then pauses eligible Sandboxes so the object
 reloads; stopping it mid-call would leave the caller without sessions while the
 object, still on old code, reconnects. `--no-deploy` performs
 only the refresh.
+
+Refresh and patch operations skip active work. A skipped Sandbox may continue
+using the previous Worker until the turn ends and a later refresh runs.
 
 The `npx wrangler d1 execute dogwalk --remote ...` commands in this runbook use
 wrangler's own login, which may be a different Cloudflare account (on Adam's

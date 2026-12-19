@@ -72,6 +72,7 @@ BEGIN SELECT RAISE(ABORT, 'retract a vouch before replacing it'); END;
 -- Agent Hosting projection, separate from Registration. provider_id is NULL while one caller
 -- owns provisioning; the provider label derives from users.identity_hash.
 CREATE TABLE IF NOT EXISTS sandbox_assignments (
+  work_until INTEGER NOT NULL DEFAULT 0,
   user_id INTEGER PRIMARY KEY REFERENCES users(id),
   provider TEXT NOT NULL DEFAULT 'daytona' CHECK (provider = 'daytona'),
   provider_id TEXT UNIQUE,

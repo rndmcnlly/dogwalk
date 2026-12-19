@@ -16,7 +16,7 @@ import {
   ACCESS_COMPONENTS, type AccessKind, type BoardElement, boardElements, checkRasterSize, UPLOAD_LIMITS, UPLOAD_ROOT, uploadClaimScript, uploadFileName, uploadFolder,
 } from "./board_images";
 import {
-  BROKEN_STATUSES, DAEMON_PORTS, DaytonaApiError, DESKTOP_PORT, execute, getSandbox, isTakeoverPort, previewUrl, restartSandbox,
+  BROKEN_STATUSES, DAEMON_PORTS, DaytonaApiError, DESKTOP_PORT, execute, getSandbox, isTakeoverPort, previewUrl, restartSandbox, resetIdleTimer, renewRunLimit,
   revokeSignedPreviewUrls, signedPreviewUrl, sshCommand, startTakeoverServer, stopTakeoverServer, TERMINAL_PORT, toolboxOf, type Toolbox,
 } from "./daytona";
 
@@ -870,6 +870,11 @@ export class VoiceSession {
   private agentReady = false;
   // Background Agent Connection: talking starts before the Sandbox is reachable.
   private agentConnectAttempt: Promise<void> | null = null;
+  private nextIdleReset = 0;
+  private nextLifetimeReset = 0;
+  private workCheckFailedAt = 0;
+  private monitoringSuspended = false;
+  private projectedWork = false;
   private agentGaveUp = false;
   private gatewayPreview: (GatewayPreview & { sandboxId: string }) | null = null;
   // The default model's context window, for the context-low beat; fetched once per connection.
@@ -969,6 +974,7 @@ export class VoiceSession {
       // Projections from before the native Agent API lack agentSessionId: they are dropped, and
       // their sessions can be rediscovered and loaded.
       for (const session of stored ?? []) if (session.agentSessionId) this.sessions.set(session.id, session);
+      this.projectedWork = this.runningTurns().length > 0;
       this.attachedSandboxId = await state.storage.get<string>("sandbox_id") ?? null;
       this.orchestratorContext = await state.storage.get<unknown[]>("orchestrator_context") ?? [];
       this.orchestratorQueue = await state.storage.get<string[]>("orchestrator_queue") ?? [];
@@ -1009,12 +1015,87 @@ export class VoiceSession {
   async alarm(): Promise<void> {
     if (this.forgotten || this.forgetting) return;
     try {
+      await this.maintainSandbox().catch(() => console.warn("Sandbox keepalive check failed"));
       await this.pairedBrowsers();
       await this.endExpiredTakeovers();
       await this.flushAccessRevocations();
     } finally {
       await this.scheduleAlarm();
     }
+  }
+
+  private runningTurns(): ManagedSession[] {
+    return [...this.sessions.values()].filter(s => s.turnState === "in_progress" && s.sessionState !== "closed");
+  }
+
+  private async currentAssignment(id: string): Promise<boolean> {
+    if (!this.identityHash || this.revoked || this.attachedSandboxId !== id) return false;
+    return Boolean(await this.env.DB.prepare(`SELECT 1 FROM sandbox_assignments s
+      JOIN active_users u ON s.user_id=u.id WHERE u.identity_hash=? AND s.provider_id=?`)
+      .bind(this.identityHash, id).first());
+  }
+
+  // Maintenance and the daily reap consult the same bounded protection. Never
+  // renew it merely because a stored projection still says "in progress".
+  private async protectWork(id: string, working: boolean): Promise<boolean> {
+    if (!this.identityHash || this.revoked || this.attachedSandboxId !== id) return false;
+    const result = await this.env.DB.prepare(`UPDATE sandbox_assignments SET work_until=CASE WHEN ? THEN unixepoch()+1200 ELSE 0 END
+      WHERE provider_id=? AND user_id=(SELECT id FROM active_users WHERE identity_hash=?)`)
+      .bind(working ? 1 : 0, id, this.identityHash).run();
+    return result.meta.changes === 1;
+  }
+
+  // The alarm never starts a VM or submits work. On reconstruction subscribe
+  // and catch up from the Agent before trusting the saved turn projection.
+  private async maintainSandbox(): Promise<void> {
+    const id = this.attachedSandboxId, now = Date.now();
+    if (!id || (this.sandboxId && this.sandboxId !== id) || this.revoked || this.monitoringSuspended ||
+        (!this.liveAttached && !this.runningTurns().length)) return;
+    if (now < this.nextIdleReset && (this.liveAttached || this.agentConnected())) return;
+    if (!this.liveAttached && this.workCheckFailedAt && now - this.workCheckFailedAt >= 10 * 60_000) {
+      this.monitoringSuspended = true;
+      this.closeAgent("unattended work could not be verified");
+      return;
+    }
+    this.workCheckFailedAt ||= now;
+    if (!await this.currentAssignment(id) || this.revoked || id !== this.attachedSandboxId) return;
+    if (!this.liveAttached) {
+      if ((await getSandbox(this.env, id)).status !== "running" || this.revoked || id !== this.attachedSandboxId) return;
+      this.sandboxId = id;
+      if (!this.agentConnected()) {
+        this.ensureAgent();
+        return;
+      }
+      const active = (await this.agentFetch("GET", "/api/session/active", undefined, {timeoutMs: 8_000})).data;
+      if (!active || typeof active !== "object" || Array.isArray(active) || this.revoked || id !== this.attachedSandboxId) return;
+      if (this.runningTurns().some(s => !active[s.agentSessionId])) {
+        const reconcile = this.agentEventChain.then(() => this.catchUp());
+        this.agentEventChain = reconcile.catch(() => undefined);
+        await reconcile;
+      }
+      // A co-present client may have answered while a permission event was lost.
+      for (const s of this.runningTurns()) {
+        if ([...this.permissions.values()].some(p => p.sessionId === s.id)) await this.syncPermissions(s);
+      }
+      const waiting = new Set([...this.permissions.values()].map(p => p.sessionId));
+      const runnable = this.runningTurns().some(s => active[s.agentSessionId] && !waiting.has(s.id));
+      if (!runnable && !this.liveAttached) {
+        this.monitoringSuspended = true;
+        this.closeAgent("no unattended work");
+        return;
+      }
+    }
+    if (this.runningTurns().length) {
+      if (!await this.protectWork(id, true)) return;
+    } else if (!this.liveAttached) return;
+    if (!await this.currentAssignment(id) || this.revoked || id !== this.attachedSandboxId) return;
+    this.workCheckFailedAt = 0;
+    await resetIdleTimer(this.env, id);
+    if (now >= this.nextLifetimeReset && await this.currentAssignment(id) && !this.revoked && id === this.attachedSandboxId) {
+      await renewRunLimit(this.env, id);
+      this.nextLifetimeReset = now + 12 * 60 * 60_000;
+    }
+    this.nextIdleReset = now + 5 * 60_000;
   }
 
   // One alarm slot serves call keepalive, unattended Display expiry, and the revocation outbox.
@@ -1026,10 +1107,13 @@ export class VoiceSession {
     const deadlines = browsers.map(browserExpiresAt);
     for (const item of pending) deadlines.push(item.retryAt);
     for (const link of await this.state.storage.get<SignedLink[]>("signed_links") ?? []) if (isTakeoverPort(link.port)) deadlines.push(link.expiresAt);
-    const working = Array.from(this.sessions.values())
-      .some((session) => session.turnState === "in_progress");
+    const working = !this.revoked && !this.monitoringSuspended && this.runningTurns().length > 0;
     // A compaction outlives the call that asked for it: the next call gets its Memory and cut.
-    if (this.liveAttached || working || this.compaction) deadlines.push(now + KEEPALIVE_MS);
+    if (this.liveAttached || working || this.compaction) {
+      // Frequent Display changes must never postpone the next heartbeat.
+      const scheduled = await this.state.storage.getAlarm();
+      deadlines.push(scheduled && scheduled > now ? Math.min(scheduled, now + KEEPALIVE_MS) : now + KEEPALIVE_MS);
+    }
     if (deadlines.length) await this.state.storage.setAlarm(Math.max(now + 1, Math.min(...deadlines)));
     else await this.state.storage.deleteAlarm();
   }
@@ -1064,6 +1148,8 @@ export class VoiceSession {
     if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
     const identity = request.headers.get("x-dogwalk-identity");
     if (!identity || !await this.activeIdentity(identity) || this.revoked) return new Response(null, { status: 403 });
+    this.monitoringSuspended = false;
+    this.workCheckFailedAt = 0;
     if (this.live?.readyState === WebSocket.OPEN && this.liveSessionId !== request.headers.get("x-dogwalk-live-session-id")) {
       return new Response("sandbox already has an active voice call", { status: 409 });
     }
@@ -1228,6 +1314,7 @@ export class VoiceSession {
     const deadline = startedMs + AGENT_CONNECT_WINDOW_MS;
     let delay = 1000;
     for (let attempt = 1; ; attempt++) {
+      if (this.revoked || this.monitoringSuspended) return;
       try {
         await this.connectAgent(startedMs, attempt);
         if (attempt > 1) await this.record("agent.connect.recovered", { attempt });
@@ -1438,7 +1525,17 @@ export class VoiceSession {
   private async connectAgent(startedMs: number, attempts: number): Promise<void> {
     if (this.agentConnected()) return;
     if (!this.sandboxId) throw new Error("sandbox ID is unavailable");
-    const socket = await this.openAgentEvents(this.sandboxId);
+    const id = this.sandboxId;
+    if (!await this.currentAssignment(id) || this.revoked || this.sandboxId !== id) {
+      if (this.sandboxId === id) this.monitoringSuspended = true;
+      throw new Error("Assignment ended");
+    }
+    const socket = await this.openAgentEvents(id);
+    if (this.revoked || this.sandboxId !== id || this.monitoringSuspended || !await this.currentAssignment(id)) {
+      socket.accept();
+      socket.close(1000, "assignment ended");
+      throw new Error("Assignment ended");
+    }
     const connectionId = crypto.randomUUID();
     this.agentEvents = socket;
     this.agentConnectionId = connectionId;
@@ -1493,6 +1590,8 @@ export class VoiceSession {
     const caughtUp = this.agentEventChain.then(() => this.catchUp());
     this.agentEventChain = caughtUp.catch(() => undefined);
     await caughtUp;
+    if (this.agentEvents !== socket || socket.readyState !== WebSocket.OPEN || this.revoked || this.sandboxId !== id)
+      throw new Error("Agent disconnected during reconciliation");
     this.agentReady = true;
     // A takeover whose grant ended while the Sandbox slept woke with it.
     void this.flushAccessRevocations(true).catch(() => undefined);
@@ -3896,7 +3995,12 @@ export class VoiceSession {
     // another client's (observeTurn).
     const turnTrace = this.startTurn(session, prompt);
     const startedMs = session.turnStartedAt!;
-    await this.persistSessions();
+    try {
+      await this.persistSessions();
+    } catch (error) {
+      await this.failUndelivered(session, turnTrace, startedMs, error);
+      throw error;
+    }
     // Beginning a Prompt Turn follows that session, until the caller says otherwise or sends
     // another (DOMAIN.md, Followed Session).
     const previous = this.followSession(session);
@@ -5060,10 +5164,20 @@ export class VoiceSession {
 
   private async persistSessions(): Promise<void> {
     await this.state.storage.put("managed_sessions", Array.from(this.sessions.values()));
+    const working = this.runningTurns().length > 0;
+    if (working !== this.projectedWork && this.sandboxId && !this.revoked) {
+      this.projectedWork = working;
+      if (working) this.monitoringSuspended = false;
+      if (!await this.protectWork(this.sandboxId, working) && working) throw new Error("Assignment ended");
+      await this.scheduleAlarm();
+    }
   }
 
   private async resetSandboxProjection(): Promise<void> {
     this.closeAgent("Sandbox replaced");
+    this.sandboxId = this.attachedSandboxId = null;
+    this.projectedWork = false;
+    this.nextIdleReset = this.nextLifetimeReset = this.workCheckFailedAt = 0;
     this.endedExecutions.clear();
     this.undelivered.clear();
     this.steers = [];
@@ -5124,9 +5238,8 @@ export class VoiceSession {
     }
     await this.persistSessions();
     await this.record("agent.disconnected", { reason, ...(termination ? { agent_termination: termination, failed_turns: failedTurns } : {}) });
-    // The call survives without its Agent Connection: reconnect in the background while someone
-    // is on the line. Between calls the object is left free to be evicted (deploy.py relies on
-    // it); eviction no longer interrupts Agent work, and the next connection catches up on it.
+    // A live call reconnects immediately. Between calls the alarm checks the
+    // assignment and provider state before reconnecting to unattended work.
     if (this.liveAttached) {
       this.agentConnecting = true;
       await this.orchestratorEvent(`[harness event] agent_unavailable: ${JSON.stringify(termination

@@ -42,6 +42,13 @@ class Deployment(unittest.TestCase):
         sandbox.start.assert_not_called()
         sandbox.pause.assert_not_called()
         sandbox.stop.assert_not_called()
+        # A Prompt Turn starting between discovery and the final maintenance
+        # check removes this running Sandbox from the eligible set.
+        sandbox.state = "started"
+        active.side_effect = [{"active"}, set()]
+        deploy.refresh(1)
+        sandbox.pause.assert_not_called()
+        sandbox.stop.assert_not_called()
 
 
 if __name__ == "__main__":

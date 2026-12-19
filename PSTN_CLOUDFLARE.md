@@ -78,6 +78,10 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
 - Is a persistent Daytona v2 virtual machine: it pauses after idle time, keeping memory, and
   is never automatically deleted by Daytona.
 - Retains files and Agent-held session history across calls and restarts.
+- The VoiceSession alarm refreshes idle and run deadlines independently for a
+  live call or verified runnable Agent work, even after hangup. It reconnects
+  to a running assignment after eviction. Only a call starts a sleeping VM.
+  D1 records bounded protection against maintenance and inactivity reaping.
 
 The Agent Gateway is deliberately narrow glue: it keeps the Sandbox's shared
 OpenCode service running (starting `opencode serve --service` when none answers,

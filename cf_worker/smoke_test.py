@@ -156,6 +156,9 @@ class DaytonaMock(BaseHTTPRequestHandler):
             if "application/json" in self.headers.get("content-type", "")
             else {}
         )
+        if self.path == f"/api/sandboxes/mock-sandbox-{self.generation}/reset-idle-timer":
+            self.reply({})
+            return
         if self.path.startswith("/live/sessions/"):
             DaytonaMock.openai_requests.append((self.path, payload))
             if self.path.endswith("/accept"):
@@ -520,8 +523,7 @@ def run_tests(
                 f"operator route accepts pairing bearer: {path}")
     if mock_daytona:
         status, body = get(base_url, "/admin/api/active-assignments", operator_headers)
-        require(status == 200 and json.loads(body) == [f"mock-sandbox-{DaytonaMock.generation}"],
-                "maintenance must use only the current assignment")
+        require(status == 200 and json.loads(body) == [], "maintenance included a live call")
     status, body = get(base_url, "/admin/timing", operator_headers)
     require(status == 200 and "sequence" in body.lower(), "operator timing page unavailable")
 
@@ -741,6 +743,7 @@ DAY = 86400
 # its Home that /voice has not yet linked to the User; "diag" is the assignment the diagnostics
 # race rewrites.
 REAP_USERS = {
+    "working": ("+15555550119", "mock-reap-working", [(45, 45, True)]),
     "idle": ("+15555550105", None, [(40, 40, True)]),
     "gone": ("+15555550106", "mock-reap-gone", []),
     "recent": ("+15555550107", "mock-reap-recent", [(45, 45, True), (2, 2, True)]),
@@ -791,6 +794,7 @@ def seed_reap_fixture() -> dict[str, int]:
                 f"VALUES ('CA_REAP_{name.upper()}_{index}', '{phone}', '{'in-progress' if ended is None else 'completed'}', "
                 f"unixepoch() - {int(started * DAY)}, unixepoch() - {int(started * DAY)}, {end}, "
                 f"{user_sql(name) if linked else 'NULL'})")
+    statements.append("UPDATE sandbox_assignments SET work_until=unixepoch()+1200 WHERE provider_id='mock-reap-working'")
     for name, (phone, provider) in REAPED_USERS.items():
         statements += [reap_user(name, phone), *reaped_assignment(name, provider)]
     d1_local(";\n".join(statements))
@@ -873,8 +877,12 @@ def reap_delete_checks(base_url: str, token: str, users: dict[str, int]) -> None
     for name in ("idle", "gone"):
         require(after[users[name]]["provider_id"] is None and after[users[name]]["state"] == "reaped",
                 f"{name} assignment not cleared: {after[users[name]]}")
-    for name in ("recent", "live", "linking", "diag"):
+    for name in ("recent", "live", "linking", "diag", "working"):
         require(after[users[name]] == before[users[name]], f"{name} Sandbox was touched: {after[users[name]]}")
+    headers = {"authorization": "Basic " + base64.b64encode(f"adam:{LOCAL_ADMIN_PASSWORD}".encode()).decode()}
+    status, body = get(base_url, "/admin/api/active-assignments", headers)
+    require(status == 200 and "mock-reap-working" not in json.loads(body)
+            and "mock-reap-recent" in json.loads(body), "maintenance included unattended work")
     for provider in (idle_provider, "mock-reap-gone", "mock-reap-pending"):
         require(deletions[provider]["deleted_at"] is not None, f"deletion not recorded as done: {deletions[provider]}")
     flaky = deletions["mock-reap-flaky"]

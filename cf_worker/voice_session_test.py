@@ -2744,10 +2744,13 @@ async def run_turn_control(mocks: SocketMocks, sid: str, beats) -> None:
     await asyncio.sleep(2.5)  # past the failure burst
     assert "failed" not in beats()[redirected_at:], beats()[redirected_at:]
     assert not any("failed" in said for said in following_said(mocks)[said_at:]), following_said(mocks)[said_at:]
-    timed = [json.loads(row["detail"]) for row in await asyncio.to_thread(call_activity_rows, "CA_VOICE_TEST2", True)
-             if row["event"] == "voice.timing"]
-    # The Redirect aborted only the step under way.
-    assert [row["tool_call_id"] for row in timed if row.get("tool_status") == "interrupted"] == ["call_profile1"], timed
+    # Timing rows flush separately from activity. A failure-beat interval
+    # cannot establish that the batch containing the interrupt has arrived.
+    def interrupted_steps():
+        return [detail["tool_call_id"] for row in call_activity_rows("CA_VOICE_TEST2", True)
+                if row["event"] == "voice.timing" and (detail := json.loads(row["detail"])).get("tool_status") == "interrupted"]
+    await wait_for(interrupted_steps, 10)
+    assert interrupted_steps() == ["call_profile1"]
     await agent.text(sid, REDIRECTED_REPORT)
     await agent.finish(sid)
     await wait_for(lambda: harness_count(stopped, '"outcome":"completed"', REDIRECTED_REPORT) == 1, 10)

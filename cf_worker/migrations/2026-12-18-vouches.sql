@@ -78,6 +78,7 @@ DELETE FROM pairing_codes;
 INSERT INTO sandbox_deletions(provider_id,user_id,reaped_at,next_attempt_at,deleted_at,noticed_at)
   SELECT provider_id,user_id,unixepoch(),unixepoch(),unixepoch(),unixepoch() FROM cutover_retired;
 DELETE FROM sandbox_assignments;
+ALTER TABLE sandbox_assignments ADD COLUMN work_until INTEGER NOT NULL DEFAULT 0;
 DROP TABLE cutover_retired;
 UPDATE users SET home_phone=NULL, home_used_at=NULL, reaped_at=unixepoch()
   WHERE reaped_at IS NULL;
