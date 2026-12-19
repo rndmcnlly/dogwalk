@@ -240,24 +240,34 @@ class SessionManager:
             raise
         steer["inbox_id"] = steer["inbox_id"] or admitted.get("data", {}).get("id")
         delivery = "Guidance admitted; delivery unconfirmed. No interrupt sent. Do not resend."
-        try:
-            pending = [] if ended else (await self.agent.request("GET", f"{self._path(session)}/inbox"))["data"]
-        except Exception:
-            pending = []
+        # Retry the read only, never either mutation. This is the local text harness.
+        pending = []
+        for _ in range(2):
+            if (ended or not steer["inbox_id"] or steer not in self.steers or session.current is not turn
+                    or session.executions != execution or session.execution_ended or not session.running):
+                break
+            try:
+                async with asyncio.timeout(1):
+                    listed = await self.agent.request("GET", f"{self._path(session)}/inbox")
+                if isinstance(listed.get("data"), list):
+                    pending = listed["data"]
+                    break
+            except Exception:
+                continue
         if (steer in self.steers and session.running and session.current is turn and session.executions == execution
-                and not session.execution_ended and any(i["id"] == steer["inbox_id"] for i in pending)):
+                and not session.execution_ended and any(isinstance(i, dict) and i.get("id") == steer["inbox_id"] for i in pending)):
             delivery = "Interrupt requested with resume."
             withdrawn = self._withdraw_permissions(session)   # the interrupt ends them too
             try:
                 result = await self.agent.request("POST", f"{self._path(session)}/interrupt?resume=true")
                 if result.get("interrupted") is False:
-                    await self._reconcile_withdrawn(session, withdrawn)
+                    self._queue_verification(session, withdrawn)
                     delivery = "Nothing was under way to interrupt. Guidance admitted; do not resend."
                 else:
                     for pid in withdrawn:
                         session.interrupting.pop(pid, None)
             except Exception:   # the steer was admitted, so it must not be sent again
-                await self._reconcile_withdrawn(session, withdrawn)
+                self._queue_verification(session, withdrawn)
                 delivery = "Guidance admitted, interrupt unconfirmed; do not send it again."
         return {"alias": alias, "when": when, "delivery": delivery,
                 "note": "Still the same Prompt Turn; one harness event arrives when it stops."}
@@ -307,13 +317,17 @@ class SessionManager:
             raise
         return {"alias": alias, "note": "Cancellation requested; the stop event confirms it."}
 
+    def _queue_verification(self, session: ManagedSession, withdrawn: dict[str, dict]) -> None:
+        # Inspection, resolution and catch-up verify these before exposing options.
+        for pid, item in withdrawn.items():
+            if session.interrupting.pop(pid, None) is item:
+                session.checking[pid] = item
+            else:  # reply arrived before the interrupt failure
+                self._permission_gone(session, pid)
+
     async def _reconcile_withdrawn(self, session: ManagedSession, withdrawn: dict[str, dict]) -> None:
         if withdrawn is not session.checking:
-            for pid, item in withdrawn.items():
-                if session.interrupting.pop(pid, None) is item:
-                    session.checking[pid] = item
-                else:  # reply arrived before the interrupt failure
-                    self._permission_gone(session, pid)
+            self._queue_verification(session, withdrawn)
         snapshot = session.checking.copy()
         if not snapshot:
             return

@@ -11,6 +11,23 @@ from orchestrator_spike import ManagedSession, SessionManager
 
 
 class PermissionRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_retry_only_inbox_and_defer_permission_read_after_lost_interrupt(self):
+        manager = SessionManager(".", asyncio.Queue())
+        s = ManagedSession("Maple", "remote")
+        manager.sessions[s.alias] = s
+        manager._start_turn(s)
+        s.permissions["p1"] = {"request_id": "a", "title": "test", "options": []}
+        manager.agent.request = AsyncMock(side_effect=[
+            {"data": {"id": "i"}}, TimeoutError(), {"data": [{"id": "i"}]}, TimeoutError(),
+            {"data": [{"id": "a"}]},
+        ])
+        result = await manager.steer_prompt_turn(s.alias, "correction")
+        self.assertIn("interrupt unconfirmed", result["delivery"])
+        self.assertEqual([c.args[0] for c in manager.agent.request.await_args_list], ["POST", "GET", "GET", "POST"])
+        self.assertIn("p1", s.checking)
+        inspected = await manager.inspect_managed_session(s.alias)
+        self.assertEqual(inspected["pending_permissions"][0]["permission_id"], "p1")
+
     async def test_unknown_request_answered_during_catch_up(self):
         manager = SessionManager(".", asyncio.Queue())
         s = ManagedSession("Maple", "remote")
