@@ -16,7 +16,7 @@ from daytona.v2 import ImageBuilder, NotFoundError
 
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_NAME = "dogwalk-agent-20261125-v1"
+DEFAULT_NAME = "dogwalk-agent-20261218-v2"
 REGION = "us-east-ash-1"  # an image builds in one home region, so Sandboxes are created there too
 OPENCODE_VERSION = "2.2.7"
 # Also what `deploy.py --patch-sandboxes` installs into an existing Sandbox with another version.
@@ -79,7 +79,7 @@ def sandbox_image() -> ImageBuilder:
             "rm -rf /var/lib/apt/lists/*",
             # Daytona names a secret's variable after the secret, and secrets are project-wide.
             # Login shells get the usual name; the gateway does the same for the Agent.
-            "printf '%s\\n' 'export OPENAI_API_KEY=\"$DOGWALK_OPENAI_API_KEY\"' > /etc/profile.d/dogwalk.sh",
+            "printf '%s\\n' 'export OPENAI_API_KEY=\"${DOGWALK_GUEST_OPENAI_API_KEY:-$DOGWALK_OPENAI_API_KEY}\"' > /etc/profile.d/dogwalk.sh",
             "pip install --no-cache-dir aiohttp==3.14.2",
             f"curl -fsSL --retry 5 --retry-all-errors {OPENCODE_URL} "
             "| tar -xz -C /usr/local/bin opencode && "
@@ -105,6 +105,7 @@ def sandbox_image() -> ImageBuilder:
             f'v="$(opencode --version)" && echo "$v" && '
             f'case "$v" in *"{OPENCODE_VERSION}") ;; *) exit 1 ;; esac',
             "python -c 'import aiohttp'",
+            """jq -e '.model == "openai/gpt-6.1-terra" and .agents.title.model == "openai/gpt-6-luna"' /home/daytona/.config/opencode/opencode.json""",
             "file --version && command -v pdftotext unzip sqlite3 xxd strings ffmpeg convert",
             "cd /tmp && python /opt/dogwalk/sandbox_agent_gateway.py test",
             "cd /home/daytona && sudo -u daytona -H sh -c " + shlex.quote(SERVICE_CHECK),

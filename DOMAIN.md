@@ -27,7 +27,7 @@ Dogwalk presents as an agentic development environment driven by a coworker. Age
 
 - Dogwalk's session-management vocabulary is its own, historically anchored in ACP (see Agent References). The Agent's API terms (executions, inbox, delivery) stop at the Agent Integration boundary, except where one determines a domain rule, which then says so.
 - Dogwalk is a product codename, not the source of its domain vocabulary, and it implies no fiction: the Voice Agent speaks the domain's own terms, plainly and directly.
-- A Voice Call is complete in words. Every piece of information reaches the User as speech; no sound stands in for one. The only tones are ritual cues that carry nothing speech does not also say: the recording beep follows a spoken "after the beep", the Identity Check's round tone follows the spoken instructions, and its received cue fills the wait for a spoken verdict.
+- A Voice Call is complete in words. Every piece of information reaches the User as speech; no sound stands in for one. A recording beep follows spoken instructions.
 - Dogwalk depends on OpenCode deliberately: its UX, AX, and AI/HCI research moves faster than standards do, and it already depends on specific providers. The Agent Implementation is therefore a chosen dependency, pinned and upgraded explicitly. Model providers, the voice transport, and Daytona remain adapters.
 - An Agent entity, an application projection, and its spoken presentation are different things even when they currently have a one-to-one relationship.
 - Derived state must not be presented as Agent-defined state. Dogwalk may infer that a session is ready or that a turn needs attention, but those are Client projections.
@@ -59,43 +59,9 @@ Owns realtime audio transport, speech turn detection, browser or telephone media
 
 ### Access Control
 
-Owns Registration, Handles, Homes, Voice References and Re-enrollment, the Identity Check,
-Challenge Practice, Invite Codes, and Invitations at the PSTN boundary. A User is identified by a
-spoken Handle, never by a personal name, birth date, or account number, and
-proves it by voice in an Identity Check before the Voice Agent answers. Caller
-ID only suggests which Handle to check. Telephony providers and sandbox hosts
-are adapters, not identity authorities. Phone numbers, Voice References, the
-invitation graph, and identity audio stay here and in the caller's Voice Session
-state: they never reach Agents, Sandbox files, or hosting-provider labels.
+Owns the Root Number, Vouches, the active phone graph, and the call's binding to one User. A signed Twilio webhook supplies caller ID. A provider signature authenticates the request; a phone number can be spoofed, shared or reassigned. Everyone speaking on the call has the same powers. See `ACCESS_THREAT_MODEL.md`.
 
-The access rules aim at casual impersonation: friends, pranksters, and
-opportunists who know a Handle or briefly hold a User's phone. They do not stop
-a determined attacker with a recording of the User, who can speak each fresh
-challenge phrase through a real-time voice converter that narrowband telephone
-audio helps disguise. Dogwalk says so rather than presenting the Identity Check
-as a password replacement. `ACCESS_THREAT_MODEL.md` records the threat model, what
-each kind of evidence establishes, the current Sandbox powers and durable-access
-paths, and the accepted risks; admission is call-scoped, and limiting what a
-Workspace can do is the main mitigation.
-
-Every way out of an identity ends at the same way in: a User who loses their
-Home, fails their Identity Check, or is reaped can be invited again by any
-active User and register as a new User, through the same ritual every newcomer
-uses. Like crash-only software, the recovery path is the ordinary path, so it is
-exercised constantly and needs no special machinery. Durable work belongs in
-places that outlive a Sandbox, such as Git remotes.
-
-### Voice Research
-
-Owns Voice Donations: engineering voice data that a caller gives on purpose so
-Dogwalk's speaker verification, signal processing, and embeddings can be tuned
-and compared. Everywhere else, operational audio is transient (challenge audio
-is discarded once scored, and Voice References are embeddings, never audio). A
-Voice Donation is the one place Dogwalk keeps raw caller audio, and only by
-spoken consent, with no link to the caller: no phone number, Voice Call
-identifier, User, or Handle is stored with it. Voice Research reads nothing from
-Access Control and writes nothing back; any caller may donate, registered or
-not, and donating changes nothing about their access.
+Access Control keeps phone numbers out of Agent prompts, Sandbox labels and files. The Voice Agent handles changes directly, with a readback of the number and consequences and a subsequent spoken confirmation. A caller needs only an ordinary phone that presents an active number.
 
 ## Context Map
 
@@ -129,7 +95,7 @@ sideband; the media path and control path remain parts of one Voice Call.
 
 **Context:** Voice Interaction
 
-The human principal whose intent, authorization, and attention govern the work. The User may speak imprecisely and should not need to pronounce technical identifiers. A User is an account with continuity (Handle, Sandbox, Memory, Invitations), usually one person's; a Voice Transfer can pass it to another person, as when a caretaker hands an account back to a recovered patient.
+A human directing the Voice Agent. Dogwalk associates one User with each uninterrupted lifetime of an active number. Anyone presenting that number shares its Sandbox, Memory and authority.
 
 ### Voice Agent
 
@@ -195,434 +161,19 @@ OpenCode is the Agent Implementation, through its native server API. Replacing i
 
 ## Core Concepts
 
-### Registration
+### Root Number
 
 **Context:** Access Control
 
-The creation of a User by redeeming an Invite Code. Registration assigns the
-new User a Handle, makes the calling number their Home, and ends with enrollment:
-the new User repeats a few phrases like Identity Challenges, and their Voice
-Reference is computed from them (see Voice Reference, first-call enrollment). A
-caller who skips it, or whose line yields too little speech, enrolls on their
-next Home call instead. Right after the caller confirms their invite words,
-before their Handle, they hear the shape of what is left (their name, then
-five short sentences, about two minutes), because an invitee is often alone on
-the line without the inviter there to say it. It records which Invite Code authorized it
-and when, but contains no personal name, sandbox identity, or hosting policy.
-When the Invite Code belongs to an Invitation, the Registration is the durable
-inviter -> Invitation -> invitee edge, and the invitee can ask the Voice Agent
-who invited them (the inviter's Handle). A User who lost their identity
-registers again as a new User; nothing links the two.
+The one operator-verified number pinned to a fresh User at cutover. It remains active without incoming Vouches and cannot be changed by a call. An uninitialized graph admits nobody. There is no enrollment quota. Provider limits still apply.
 
-Registration records the number it came from. There is no cap on Users per
-phone: a shared household line, a shelter's phone, or a payphone is first-class,
-and each Registration from a Home already displaces the previous User to
-Roaming, so a phone is Home to one User at a time. Instead, a **Registration
-cooldown** stops a number that registered a User in the last 24 hours (deployment
-configuration) from registering another; the caller hears why before their
-invite words are read back, so the words are not spent, and can register from a
-different phone at once. Invitations remain the real bound (each Registration
-through an Invitation spends it, attributed to its inviter; operator Invite Codes
-are the operator's own decision), and the Diagnostics Surface lists numbers
-that registered several Users in the last 30 days for the operator to judge.
-
-### Handle
+### Vouch
 
 **Context:** Access Control
 
-A User's spoken, nonsecret, unique name: two words, such as "brindle whippet",
-assigned at Registration. It is a display name over a stable identity that is
-never spoken, so changing it changes nothing else: invitations, the Sandbox,
-and history follow the User, not the Handle. A caller says it to claim an
-identity; the Identity Check proves the claim. A User may rename themselves at
-any time through a ritual: Dogwalk offers three available Handles, and the User
-picks one, spins again (three spins per call), or keeps their name. The Voice
-Agent can set only a Handle Dogwalk offered in that call, so nobody chooses a
-name freely. A Handle left behind by renaming or reaping is quarantined for 90
-days, so a stale name reaches nobody for a while, and then returns to the pool. Handles draw from EFF short wordlist 2,
-whose longer words survive narrowband audio and whose unique three-letter
-prefixes tolerate speech-recognition errors, minus grim words, every word of
-the Invite Code vocabulary (the PGP word list), and the Identity Check's escape
-words. Two words against three, from disjoint vocabularies, lets one transcript
-tell a Handle from an Invite Code.
+One active User authorizes one other number to call Dogwalk. The recipient gets its own Workspace and may vouch in turn. The sponsor can list and retract only their own outgoing Vouches. A Vouch grants no rights to another User's Workspace. Each active number including the Root Number counts once toward the deployment limit. A second sponsor does not consume another slot.
 
-**Not:** A credential, an Alias, or an Invite Code.
-
-### Home
-
-**Context:** Access Control
-
-The one phone number Dogwalk associates with a User for convenience. A User has
-at most one Home and a number is Home to at most one User. A call from a Home
-starts the Identity Check with that User's Handle and one Identity Challenge, or,
-soon after the User's last call, the name path (see Identity Check).
-A Home expires 90 days after its last successful call. Any User who passes the
-Identity Check may make the calling number their Home, displacing that number's
-previous User, who still gets in by naming their Handle. Re-homing is rare; the
-usual alternative is Roaming. Only Registration re-homes today; re-homing after a
-Roaming admission, at the User's explicit spoken request, is not built.
-
-**Not:** The User's identity or proof of it. Caller ID only selects which
-Handle the Identity Check starts with.
-
-### Voice Reference
-
-**Context:** Access Control
-
-The enrolled speaker embedding against which a User's Identity Challenges are
-scored, tagged with the embedding space (model weights, preprocessing, and
-normalization) that produced it. It is never audio, and challenge audio is
-discarded once scored. It is deleted when its User is reaped.
-
-A Voice Reference never learns from ordinary calls: passing an Identity Check
-changes nothing, so it cannot drift toward an impostor or a passing condition.
-It changes only through Re-enrollment, which the User starts, like re-homing.
-Just as a User can call from a strange number by passing challenges, they can
-call from a strange acoustic setting (a car, new earbuds, a noisy room) by
-passing challenges, and only if that setting becomes their new normal do they
-move their Voice Reference there.
-
-A User without a Voice Reference (registered before enrollment existed, or who
-skipped it) gets **first-call enrollment** on their next Home call in place of
-the Identity Challenge: its shape first (five short sentences, about a minute),
-a short spoken explanation (Dogwalk keeps a voice
-profile, never a recording, to recognize them from any phone; it never learns
-from calls; they can redo it later), then five phrases in the Identity
-Challenge's shape with no level spoken. Progress is marked only near the end
-("Two more.", "Last one."), counting collected answers, so a wrong phrase or
-too little speech never moves it; Re-enrollment's phrases are marked the same
-way. Each matched answer is embedded, the
-Voice Reference is the mean of the answers' normalized embeddings with enough
-speech, in one embedding space, and fewer than three such answers stores
-nothing, so enrollment is offered again on the next call. Saying stop skips it.
-Enrollment never replaces an existing Voice Reference: that is Re-enrollment.
-
-### Re-enrollment
-
-**Context:** Access Control
-
-The User-initiated ritual that replaces a Voice Reference, for example after a
-new phone, or when earbuds or a car become the User's usual way of calling. The
-User passes an Identity Check first, then repeats a fresh set of enrollment
-phrases in the new setting, and the new reference replaces the old one
-outright: earlier enrollment does not blend in. It is the voice counterpart of
-re-homing a number, and neither happens automatically. A Voice Reference changes
-at most once a day (counted from when it was last set, by first-call enrollment
-too), so a caller cannot walk it toward another voice in a series of small
-steps; a caller whose profile changed in the last day hears so and keeps it.
-
-The User asks the Voice Agent for it in conversation ("re-enroll my voice"),
-which hands the call to a deterministic, speech-only ritual and gets the call
-back when it ends, knowing how it ended (whether the Voice Reference was
-replaced, or why not), so it can say so plainly when asked. Re-enrollment replaces the credential every later Identity
-Check is scored against, so it is never weaker than what it protects, and its
-check is enforced even while the Identity Check is in shadow mode. It is
-reached from an admitted call (a Home call or one admitted by Roaming), and asks as many
-Identity Challenges as Roaming, each of which must match the current Voice
-Reference: one that does not ends it. Wrong phrases and too little speech never
-count as failures, as in any Identity Check. Then the User repeats first-call
-enrollment's phrases from the new setting. When the new Voice Reference still
-matches the old one at the Identity Challenge's threshold, it replaces it; when
-it does not, the answers are a different voice, and the ritual becomes a Voice
-Transfer. Any other end (stop, silence, too few answers, a verifier error, a
-reference in another embedding space) leaves the Voice Reference unchanged, and
-the caller hears so. For three days after a replacement, the User's Openings
-say that their voice profile was replaced, or given to a different voice, and
-when; this is derived on every call from a Call Activity event that commits in
-the same transaction as the replacement, so no call can consume it and no
-failed log write can lose it. A User without a Voice Reference has nothing to replace and gets
-first-call enrollment on their next Home call instead. Like a Voice Reference
-itself, Re-enrollment keeps no audio, and its collected embeddings are deleted
-when it ends.
-
-**Not:** Adaptive enrollment, first-call enrollment, Challenge Practice (which
-never changes a Voice Reference), or a Voice Donation (which never touches a
-Voice Reference).
-
-### Voice Transfer
-
-**Context:** Access Control
-
-Re-enrollment that hands a User to a different voice, on purpose: a caretaker
-who ran an account for a recovering patient hands it back once the patient's
-voice returns, or the reverse before planned surgery. The current voice passes
-Re-enrollment's check, the new voice repeats the enrollment phrases, and when
-those do not match the current Voice Reference, the caller hears what
-continuing means (the new voice gets the account, with its files, Memory, and
-connected accounts) and that the current owner must repeat one more sentence to
-agree. That one Identity Challenge, against the current Voice Reference, shows
-the current voice was still present after hearing the consequence; it replaces
-the earlier rule that a different speaker could never take over after someone
-else passed the check. A match replaces the Voice Reference with the new voice's;
-anything else (no match, stop, silence) leaves it unchanged. The Voice Agent
-starts one only when asked and never suggests it.
-
-When the current voice is gone and cannot agree (a sudden illness), there is no
-voice path: the operator deletes the Voice Reference, decides what to do about
-the Home, and the next Home call enrolls whoever calls. Deciding that is the
-operator's judgment, not a ritual.
-
-**Not:** Handoff (the Voice Frontend's request to the Session Orchestrator),
-re-homing, or recovery by a new Registration (which starts a new User).
-
-### Identity Check
-
-**Context:** Access Control
-
-The deterministic, speech-only stage of a Voice Call before the Voice Agent
-answers. No model interprets it and the keypad is never required. A call from a
-Home hears the Handle and one Identity Challenge; any other call, or a caller
-who says they are someone else, names a Handle and takes three Identity
-Challenges. Each answer's transcript is classified deterministically: the
-challenge phrase (its audio is then scored against the Voice Reference), a
-Handle (switch to that identity), an Invite Code or a mention of an invite
-(Registration), a mention of donating (Voice Donation), or anything else (ask again). Only a matched phrase in the
-wrong voice counts as a failure, so noise and bad lines never lock a caller
-out. A matched phrase with too little speech to judge (as the verifier measures
-it; the floor is configuration) is neither a pass nor a failure: the caller gets
-another phrase. A User whose Home check fails moves to the three-challenge path, never to
-a dead end. Repeated failures for one Handle pause checks for that Handle for a
-while, and the User hears about the attempts in their next Opening. The check
-runs while the Sandbox wakes, and the Session Orchestrator learns how the
-caller passed it. After each scored challenge the caller hears a terse level of
-voice match, as the Opening reports caller-ID attestation: how strongly their
-voice matched, not the raw score. This makes the score something a caller can
-climb by trying again; that is accepted for now, in favor of telling Users how
-well Dogwalk recognizes them.
-
-A Home call hears its Handle with full instructions (repeat the sentence after
-the tone; say so if you are someone else) until the User has completed a few
-scored Home challenges, then only a short prompt ("Your sentence."). The count is
-Access Control state kept with the User, never the Session Orchestrator's
-Memory. A caller who says they are someone else without naming a Handle is asked
-who is calling: a Handle, an Invite Code, or donating; anything else ends the
-call politely. A caller who names the Handle they are already being checked as
-hears the same sentence again. The check runs once per Voice Call: returning to
-the Voice Agent later in the call (after Challenge Practice, a dropped voice
-connection, or recovery) does not repeat it.
-
-The **name path** makes daily use smoother: a Home call within a configured
-window of the User's last Voice Call (as that User, from any phone: Home or an
-admitted Roaming call) hears its Handle and is asked to say it in a carrier
-phrase instead of a sentence ("Dogwalk, for anchor antelope." then the tone and
-"Say: this is anchor antelope."); the carrier lengthens the speech, since a bare
-Handle (about a second) often falls under the verifier's floor. The answer is
-classified like a phrase whose content words are the Handle, so "this is anchor
-antelope", "it's anchor antelope", and the bare Handle all match; a matched one
-is scored against the Voice Reference like any challenge and recorded as the
-name path's, but the caller hears no level and is never asked again: the answer
-is under two seconds of speech, under the floor a level needs, where genuine
-scores run low, so a spoken level would be wrong more often
-than informative. Thin speech, a verifier refusal, or no score at all connects
-as any result does. Anything but the Handle (nothing heard, other words, too
-many requests to repeat) falls back to one Identity Challenge, taught as on a
-call past the window; someone else, another Handle, an invite, or donating
-escape as from a sentence. Name answers are not completed challenges, so the
-sentence's teaching count does not move. The name path is weaker evidence than a
-sentence by design: it trades security for smoothness through the window, a
-tunable parameter (see Open Questions).
-
-**Shadow mode** is the current deployment state. The check runs, is scored, and
-is reported in Call Activity and to the Session Orchestrator, with what an
-enforcing check would have done (admit, require Roaming, deny, or undecided),
-but it never withholds entry from a Home call: whatever the level, a failed or
-unscorable challenge, a verifier error, or the caller saying stop, the call
-connects to the Voice Agent as before. Unless Roaming admission is on (see
-Roaming), a caller who names another User's Handle takes that User's three
-Identity Challenges, hears each level, is told that calling as themselves from
-another phone is coming soon, and the call ends; they are never admitted as that
-User. Shadow Roaming records no attempts and pauses nothing.
-
-### Identity Challenge
-
-**Context:** Access Control
-
-One fresh, short, grammatical sentence the caller repeats at once in their own
-voice, such as "The golden kettle belongs in the kitchen." Nothing is remembered
-for later. Phrases use familiar syntax and concrete words, and avoid digit
-strings, tongue twisters, disturbing content, Handle words, and escape words.
-Phrase correctness and speaker similarity are separate signals, and both must
-pass. Correctness is deterministic and strict: every content word of the phrase
-(all but articles, possessives, and auxiliaries; prepositions count) must appear
-in the transcript, in order, with only plural inflection forgiven and extra
-words allowed between them. A mismatch, whether the caller misheard the prompt
-or the recognizer misheard the caller, is a wrong phrase: any score of its audio
-is discarded, never used, spoken, or logged, and it is never a voice failure.
-Scoring may begin as soon as the answer ends, before the transcript arrives,
-because a score decides nothing until the phrase matches; if the caller keeps
-talking, only a score of the whole answer counts. The recognizer is hinted with the phrase's words, so a
-correct repetition comes back as them while a different word still comes
-through. A caller who asks to hear the sentence again ("repeat", "say that
-again", "pardon") in a short utterance hears the same phrase again, counted as
-neither an answer nor a failure; past a few replays the request earns a fresh
-phrase instead, still not an answer. Every Identity Challenge has the same spoken
-shape: a tone, the sentence, the caller's answer, a received cue the moment an
-answer is captured, then the verdict. The received cue (two falling blips, unlike
-the single tone) tells the caller their answer arrived, so the seconds spent
-judging it are not silence. It follows every captured answer, scored or a wrong
-phrase, so the ritual never changes shape, and never silence or a request to
-repeat, which are not answers. Like the recording beep, it belongs to the ritual:
-the spoken verdict that follows says in words what the cue anticipates. Fresh
-phrases defeat replayed recordings, not voice cloning. The
-similarity threshold is configuration, not a domain rule. It starts at a cosine
-of 0.5: synthetic impostors through a telephone path scored at most 0.40, and
-the operator's own voice in an unenrolled setting (car hands-free) at least
-0.50. It is adjusted as real calls and Voice Donations accumulate.
-
-### Challenge Practice
-
-**Context:** Access Control
-
-A User's rehearsal of Identity Challenges, asked for in conversation ("challenge
-me", "test my voice"): the Voice Agent hands the call to a deterministic,
-speech-only loop that offers fresh phrases until the caller says stop or a round
-limit is reached, then returns the call to the Voice Agent, which learns how it
-ended (never a level). Each round follows
-the Identity Challenge's shape (tone, sentence, answer, received cue, level) and
-the Identity Check's rules: a transcript that does not match the phrase has its
-score discarded, too little speech to judge earns another phrase without counting, a
-request to hear the sentence again replays it, and a
-scored round is spoken only as a level of voice match (strong, matched, or not
-matched), never as the raw score. The levels come from configured thresholds, the
-lower one being the Identity Check's. Practice never gates entry, keeps no audio
-(each round is scored in memory and discarded), and never changes the Voice
-Reference; Call Activity keeps each round's outcome, score, and speech duration
-for calibration. A User without a Voice Reference hears that practice needs an
-enrolled voice.
-
-**Not:** An Identity Check, Re-enrollment, or a Voice Donation.
-
-### Roaming
-
-**Context:** Access Control
-
-Using Dogwalk from a number that is not the User's Home, such as an office
-phone, a friend's phone, or a payphone: the caller names their Handle and takes
-three Identity Challenges. Roaming grants the same access as a Home call and
-leaves the Home unchanged. In shadow mode (see Identity Check) the challenges
-run and are recorded, but Roaming admits nobody.
-
-**Roaming admission** is configuration, off by default, and the first place the
-Identity Check withholds or grants access. When it is on, an unregistered
-caller's greeting asks for a two-word Dogwalk name as well as invite words, and
-a caller who names a Handle there (or at another User's Home check) takes that
-User's three challenges, hearing each level. All three must match: the first
-unmatched voice on a matched phrase ends the attempt, since no later round could
-change the decision and each would be one more level to tune an impersonation
-against. Passing admits the caller as that User for the rest of the Voice Call,
-and returning to the Voice Agent later in the call does not check again. Wrong
-phrases, thin speech, silence, and stop end or prolong an attempt but are never
-failures. Failed attempts in the last day pause Roaming for that Handle (three)
-and from that calling number across Handles (five); the Home call is never
-paused. A pause that begins during an attempt also stops its admission. An
-attempt is recorded before its first challenge, so hanging up after hearing a
-level cannot hide a failure, and a Handle takes one attempt at a time, so calls
-in parallel cannot all start before any has failed; an attempt that outlives its hold on the Handle (minutes) ends without a verdict. Only an attempt recorded
-under admission can admit. The User's next call that was not itself admitted by
-Roaming (their first call too) says, after the caller-ID clause, how many calls
-got in as them from other phones and how many voice checks as them failed, since
-their last call from home; never which numbers or when. The notice is marked
-told only on a call whose own voice check matched, so a spoofed Home number
-(which connects whatever its check) cannot clear it; until then every such call
-repeats it. An Opening that never reached the caller leaves the notice for the next call.
-
-**Not:** A reduced access tier, or re-homing.
-
-### Invite Code
-
-**Context:** Access Control
-
-A speakable capability that authorizes Registration. An Invite Code may have an
-expiration time and a maximum number of uses. No expiration means it remains
-valid indefinitely; no maximum means unlimited registrations. A code is usable
-only while unexpired and below its maximum. Registering from a number that is
-already a Home displaces it, as re-homing does. An operator mints Invite Codes
-directly; a User mints one by creating an Invitation.
-
-Hearing an Invite Code tolerates how speech recognition writes it: the code may
-be any run of the words heard (a caller adds words around it), its spaces are
-ignored (recognition splits compounds such as breadline into "bread line"), and
-a near miss of up to two letters counts when exactly one usable code is that
-close. The readback and the caller's yes still confirm every match.
-
-### Invitation
-
-**Context:** Access Control
-
-A User-created, single-use Invite Code with provenance: the inviting User
-(resolved from the authenticated Voice Call, never from what a model claims),
-an optional bound recipient number, and a lifecycle of active, then redeemed,
-expired (24 hours after creation), or revoked. A User may hold at most three
-active Invitations. Unbound, the words work for whichever caller redeems them
-first; bound, only from that number. The inviter binds or changes
-the recipient only while it is unredeemed, and only after the Voice Agent read
-the number back and the inviter confirmed it; this records an intended
-recipient and does not verify that the recipient controls the number, which
-only their own Voice Call does. Redemption goes through the ordinary
-Registration ritual and applies expiration, single use, revocation, and the
-bound number in one transaction: a failed claim consumes nothing and records no
-edge. Removing an Invitation from the User's list revokes it if still active
-and hides it; nothing is deleted, so provenance and the Registration it
-produced survive. The inviter hears each Invitation's status, when it was
-redeemed, and by which Handle; the invitee may hear the inviter's Handle.
-
-The invitee's own call records on the Invitation how far their Registration
-got: the words read back, registered, how many enrollment answers were
-collected, and how enrollment ended (enrolled, said stop, went quiet, too
-little speech, could not run because of an error, or a hangup). Once that call has ended, or the
-invitee has a Voice Reference, the inviter's next Voice Call tells the
-Session Orchestrator in one sentence per invitee (for example, registered,
-then hung up partway through voice enrollment, two of five sentences done),
-named by Handle or by how many days ago the Invitation was made, never by
-number or invite words, so the inviter can follow up in person. Each distinct
-sentence is told once, marked only after the Session Orchestrator has read it
-(a model step that read it succeeded), since the Orchestrator, not the Opening,
-says it; a later change, such as enrolling on their first Home
-call, is told again. Only Invitations from the last 14 days, not revoked or
-removed from the list, are told. The
-operator-wide graph is visible only on the Diagnostics Surface or in D1. Its
-read-only Access Control projection includes hidden Invitations, distinguishes
-intended recipients from registered invitees, and links each Invitation to its
-inviter and redeeming Registration across generations. The default projection
-masks phone numbers and omits Invite Code words; the operator's explicit verbose
-opt-in reveals them.
-
-**Not:** An operator Invite Code (no inviter, any expiry or use count), a
-Registration, or proof of identity.
-
-### Voice Donation
-
-**Context:** Voice Research
-
-A caller's spoken consent to give raw voice samples for engineering, and the
-deterministic, speech-only flow that collects them. An unregistered caller says
-"donate" at the registration prompt; a User asks the Voice Agent, which hands the
-call to the same flow. A short consent script says what is recorded (the caller
-repeating short phrases and a little free speech), why (to tune voice
-recognition for Dogwalk), where (raw, on the operator's storage, not linked to
-their phone number), that saying stop ends it at any time, and that deletion is
-requested by telling the operator roughly when they called. Only a spoken yes
-starts recording; anything else records nothing. Each round repeats a fresh
-challenge phrase (the same generator as Identity Challenges) or asks for free
-speech. Saying stop keeps what was already recorded and ends the call. The
-keypad is never required.
-
-**Not:** Registration (it creates no User and needs no Invite Code), an
-Identity Check, or research under an ethics board's protocol.
-
-### Donation Session
-
-**Context:** Voice Research
-
-One Voice Donation's stored result, named only by a fresh random id and dated by
-when it started: the consent version, each round's prompt and kind, the
-telephony provider's transcript and confidence for it, and the round's audio
-exactly as the provider delivered it (decoded to linear PCM, with any lost
-frames filled with silence and counted). Call Activity may note that a donation
-happened on a call, but never which Donation Session it produced; the operator
-finds a session for deletion by its time.
-
-**Not:** A Voice Recording (it never enters a Workspace) or a Voice Reference.
+A number is active exactly while reachable from the Root Number. Retracting a Vouch disconnects everyone who loses their last path, even in cycles. Revocation retires their identities and every incident Vouch atomically. A subsequent Vouch starts a new User with no inherited work or authority. A number reassigned while continuously active is indistinguishable from its previous occupant.
 
 ### Voice Call
 
@@ -631,7 +182,7 @@ finds a session for deletion by its time.
 One provider-mediated live audio connection between a User and Dogwalk. A Voice
 Call has transport identity and lifecycle independent of Agent Connections,
 Managed Sessions, and Prompt Turns. Diagnostic Call Activity records the
-ordered registration, hosting, and menu events observed during that call; it is
+ordered admission, hosting, and menu events observed during that call; it is
 an operational projection, not conversation history. Agent Integration may later
 project concise Agent events into the same timeline when they are
 correlated with a Voice Call. Full prompts, model output, and tool payloads do
@@ -641,13 +192,13 @@ default and requires an explicit, session-only opt-in to reveal verbose details.
 
 The Session Orchestrator may read the current User's recent Call Activity to explain interruptions, and each call begins with a since-last-call summary (how the previous call ended, including provider errors such as moderation, recovery actions, failed Prompt Turns, and its last words) as context for the Opening.
 
-A caller who passes the Identity Check talks first: the Voice Call connects to the Voice Agent at once while the Sandbox is started in parallel, and the Agent Connection is established in the background. Until it is ready, Session Management answers inspection and listing from its persisted projection, operations that need the Agent fail fast with a neutral "still starting" error rather than waiting, and the Session Orchestrator keeps conversing and acts on held requests once the connection is ready. Losing the Agent Connection mid-call makes Managed Sessions unavailable but does not end the Voice Call. Only a Sandbox the provider reports broken sends the caller to deterministic recovery before the Voice Agent. A provider ending the voice connection is not a User hanging up, and neither cancels Prompt Turns; Agent work continues without the Agent Connection, and only an Agent Termination or a Sandbox restart or replacement interrupts it. A Voice Call may contain several voice sessions (after a drop, the recovery path can start another, and Challenge Practice or Re-enrollment returns to a fresh one). A voice session ends at the first of the provider's close event or the loss of the control sideband; the Voice Call ends only when the telephony provider reports it complete, and that report also closes out any voice session whose end was never observed. Each voice session's transcript is saved as it grows, so one whose end was never observed (the Durable Object reset mid-call) still files its transcript and last words when the telephony report arrives or the next voice session attaches.
+An active caller talks first: the Voice Call connects to the Voice Agent at once while the Sandbox is started in parallel, and the Agent Connection is established in the background. Until it is ready, Session Management answers inspection and listing from its persisted projection, operations that need the Agent fail fast with a neutral "still starting" error rather than waiting, and the Session Orchestrator keeps conversing and acts on held requests once the connection is ready. Losing the Agent Connection mid-call makes Managed Sessions unavailable but does not end the Voice Call. Only a Sandbox the provider reports broken sends the caller to deterministic recovery before the Voice Agent. A provider ending the voice connection is not a User hanging up, and neither cancels Prompt Turns; Agent work continues without the Agent Connection, and only an Agent Termination or a Sandbox restart or replacement interrupts it. A Voice Call may contain several voice sessions (after a drop, recovery can start another). A voice session ends at the first of the provider's close event or the loss of the control sideband; the Voice Call ends only when the telephony provider reports it complete, and that report also closes out any voice session whose end was never observed. Each voice session's transcript is saved as it grows, so one whose end was never observed (the Durable Object reset mid-call) still files its transcript and last words when the telephony report arrives or the next voice session attaches.
 
 ### Opening
 
 **Context:** Voice Interaction
 
-The first words of a Voice Call, composed deterministically by Dogwalk with no model call on the critical path, after the Identity Check: a terse identity clause (the carrier's STIR/SHAKEN attestation), any Roaming as the User since their last call from home (calls admitted and voice checks failed, counted, on a call not itself admitted by Roaming; see Roaming), a replacement of their voice profile in the last three days (see Re-enrollment), the product name, a welcome line, and an invitation to speak. How the caller got in (Home or Roaming, the challenge's outcome and the level the caller already heard, or that they enrolled just now, and in shadow mode what enforcement would have done) is told to the Session Orchestrator with the Opening as context, never spoken by the Voice Frontend: the caller heard their level moments before, and the Session Orchestrator mentions it only when asked. The welcome line was written by one short Session Orchestrator model call when the previous Voice Call ended; deterministic clauses about Managed Session changes since then (a Prompt Turn stopped or failed, a Permission Request arrived, a recording was saved) and about an abnormal previous ending are added at connection, as is a budget clause once Dogwalk's estimated spend this month passes three quarters of its monthly inference budget (how much is used, or that it is exhausted and calls may stop working), so the caller hears it before asking for costly work rather than meeting a refused call. A User's first call after Registration gets a fixed welcome instead, and the Session Orchestrator follows it with a short spoken tour while the new Sandbox is created. The Session Orchestrator is told the Opening's exact words and does not repeat them.
+The first words of a Voice Call. Dogwalk states carrier attestation for caller ID as context, then a welcome and a chance to speak. First calls explain number-based access while the Sandbox starts. Returning calls add a prepared greeting, relevant changes and any abnormal ending. Near the monthly budget the caller hears a spending warning. The Session Orchestrator receives the exact words and does not repeat them.
 
 ### Keypad Conventions
 
@@ -767,13 +318,13 @@ An optional execution and security boundary around Agents, processes, files, net
 
 Dogwalk's association between an authorized User identity and one provider-hosted
 Sandbox. It records provider identity and lifecycle projection separately from
-Registration: registering does not create or identify a Sandbox. Agent Hosting
+Access Control: a Vouch does not provision a Sandbox. Agent Hosting
 may derive a non-reversible provider label from the User, but must not expose a
-phone number or Handle to the provider as a sandbox name or label.
+phone number to the provider as a sandbox name or label.
 
 The provider ID is a cached reference, not durable identity. If the provider
 reports that a Sandbox was deleted, Dogwalk invalidates the reference and may
-create a replacement Sandbox for the same User. Registration survives; files,
+create a replacement Sandbox for the same User. Access survives; files,
 Agent-held session history, and other state in the deleted Sandbox do not.
 Replacement after explicit provider-side deletion is exceptional reconciliation.
 Paused and stopped Sandboxes retain identity and durable filesystem state and
@@ -1115,17 +666,12 @@ The Voice Agent may describe a ready session as "resting" or an in-progress sess
 
 ### Identity and Hosting Lifecycle
 
-Inactivity reaps from the outside in, each layer more slowly:
+A User remains active until their last path disappears. Revocation blocks new calls, retries and browser operations. Dogwalk ends the live call and browser connections, deletes the Sandbox to end outstanding remote sessions, and retries provider cleanup and erasure of User state. External actions and copies already made cannot be undone. The operator's Root Number and Sandbox are exempt from inactivity cleanup.
 
-- **Home:** expires 90 days after its last successful call. The User remains and can still get in by Roaming.
-- **Sandbox:** reaped 30 days after its last Voice Call, deleting its files and Agent-held session history. The User's next call gets a fresh Sandbox.
-- **User:** reaped 365 days after their last Voice Call, deleting the Handle's binding, Voice Reference, and Home, and then forgetting what Dogwalk kept of them (the Memory, transcripts, and the words in their calls' diagnostic records). Registrations and Invitations stay as provenance.
 
-Reaping is ordinary lifecycle, not failure. Someone reaped, or locked out of their identity, is invited again and registers as a new User.
 
-Sandbox reaping is a daily, bounded pass. A User's last Voice Call is the latest one that reached them (the Sandbox Assignment's creation if there is none); a Sandbox is never reaped while its User has a call in progress or one within the reap age, counting a call from their Home before it is linked to them. Reaping takes the Sandbox out of service at once: atomically with that check, Dogwalk records the Sandbox for deletion and the Sandbox Assignment lets go of it (it becomes reaped, with no Sandbox). From then on nothing reaches the old Sandbox, and the User's next call gets a fresh one by the ordinary path; a reap is never undone. Deleting the old Sandbox at the provider is cleanup, and only the pass does it, in the same pass and later ones, retrying a refused deletion with growing intervals and flagging it for the operator after repeated refusals. A deleted Sandbox stays recorded, so it is never adopted again even if the provider still lists it for a while. The reap age is deployment configuration (30 days by default), and the operator can pause reaping into a dry run that only records candidates; a pause starts no new reaps and defers provider deletion, but never returns a reaped Sandbox to service.
+Sandbox reaping is a daily, bounded pass. A User's last Voice Call is the latest one that reached them (the Sandbox Assignment's creation if there is none); a Sandbox is never reaped while its User has a call in progress or one within the reap age, counting a call from their number before it is linked to them. Reaping takes the Sandbox out of service at once: atomically with that check, Dogwalk records the Sandbox for deletion and the Sandbox Assignment lets go of it (it becomes reaped, with no Sandbox). From then on nothing reaches the old Sandbox, and the User's next call gets a fresh one by the ordinary path; a reap is never undone. Deleting the old Sandbox at the provider is cleanup, and only the pass does it, in the same pass and later ones, retrying a refused deletion with growing intervals and flagging it for the operator after repeated refusals. A deleted Sandbox stays recorded, so it is never adopted again even if the provider still lists it for a while. The reap age is deployment configuration (30 days by default), and the operator can pause reaping into a dry run that only records candidates; a pause starts no new reaps and defers provider deletion, but never returns a reaped Sandbox to service.
 
-User reaping is the same daily, bounded pass, run before Sandbox reaping. A User's last Voice Call is measured as for a Sandbox (the latest call that reached them, else their Registration), and the same guards apply: a call in progress, one within the reap age, or one from their Home not yet linked to them spares the User. One transaction rechecks that and takes the identity out of service: the Handle enters the same 90-day quarantine as renaming, the Home and Voice Reference are deleted, outstanding Pairing Codes are dropped, any Sandbox still assigned is reaped as the Sandbox pass would reap it (normally none is, since 30 days is shorter than 365, but a paused or stuck Sandbox pass would otherwise leave a live Sandbox labelled for a dead identity), and the User is marked reaped. Nothing reaches the identity afterwards: every lookup skips a reaped User, and a new Registration always mints a fresh identity. Forgetting the User is cleanup after that, in the same pass and later ones until it succeeds: their Voice Session's storage is wiped whole (Memory and its versions, the Orchestrator's context and archives, recent transcripts, preferences, boards), after revoking any access a Paired Browser still holds, and the free text in their calls' diagnostic records (speech, Agent text, session names, directories, error messages) is removed while the timing stays. The operator then cannot review a reaped User's calls, by design. The reap age is deployment configuration, and reaping ships as a dry run that only records candidates; a dry run reaps no one and forgets no one. What survives is Access Control's own provenance: the User row with its Registration and Invitation edges, and the numbers recorded on calls, audits, and redemptions.
 
 A reaped Sandbox is a different Workspace, handled as a replacement is: when the next call brings the fresh Sandbox, the Voice Session drops the old Sandbox's projection (Managed Sessions, pending Attention Requests, the Session Orchestrator's conversation, Whiteboard boards and Board Assets, and Paired Browsers with their Human Takeovers). The Memory survives, because it is the Session Orchestrator's knowledge of the User rather than state in the Sandbox; the Session Orchestrator is told the Sandbox was reaped, so it treats the Memory's sessions and files as gone. The Opening of the User's next call says the sandbox was cleared and starts fresh, in place of the welcome line written about the old Sandbox. That notice belongs to the reap itself, so it is given exactly once, however much later the provider finishes deleting the old Sandbox.
 
@@ -1183,19 +729,7 @@ These canonical terms name Voice Agent tools as well as core methods. Narration 
 - A co-present client is not a required interface.
 - Following a session is not directing it, and Stop Following is not closing or cancelling anything.
 - A Bid is not an Attention Request.
-- A Handle is not a credential, and a Home is not an identity.
-- Roaming is not re-homing, and grants no less access than a Home call.
-- Passing the Identity Check is not Registration; failing it is not losing the identity.
-- A Voice Donation is not Registration and creates no User; donating grants and changes no access.
-- Donation audio is not a Voice Reference, and a Donation Session is not a Voice Recording.
-- Challenge Practice is not an Identity Check: it grants, withholds, and counts nothing toward access.
-- Challenge Practice is not Re-enrollment: a poor level never changes the Voice Reference, and a good one never reinforces it.
-- Challenge Practice is not a Voice Donation: its audio is scored in memory and discarded, never kept.
-- A shadow Identity Check is not enforcement: it records what it would have done and withholds nothing from a Home call.
-- First-call enrollment is not Re-enrollment: it creates a User's first Voice Reference and never replaces one.
-- Re-enrollment's check is not a shadow Identity Check: it decides whether the Voice Reference is replaced, even while the Identity Check only reports.
-- Saying "someone else" is not naming a Handle: it only asks who is calling.
-- The count of completed Home challenges is Access Control state, not Memory; it changes how the ritual is taught, never what it decides.
+- A Vouch grants independent access to Dogwalk. A Display Access Grant grants access inside one Workspace.
 
 ## Adapter Vocabulary
 
@@ -1212,17 +746,8 @@ The following names may appear in adapter configuration and deployment documenta
   credentials through an egress proxy without placing the value in the Sandbox.
 - **Daytona:** Current remote Sandbox provider.
 - **stdio, WebSocket, HTTP:** Transport mechanisms.
-- **Twilio:** Current telephony provider. The Identity Check is TwiML: a speech
-  `<Gather>` for transcripts and a `<Start><Stream>` fork for challenge audio,
-  stopped before the SIP dial. Never `<Record>`, whose media this account served
-  without authentication.
-- **Cloudflare R2:** Current store of Donation Sessions, in a private bucket
-  reached only through the Worker's binding and the operator's own credentials.
-  Each round's audio arrives over the same `<Start><Stream>` fork the Identity
-  Check uses, never `<Record>`.
-- **Speaker verification Worker:** Current Voice Reference scorer: a stateless
-  WASM speaker-embedding model in its own Worker (Workers Paid), reached only
-  through a Service Binding. It holds no per-User state.
+- **Twilio:** Current telephony provider. Signs incoming caller ID and status callbacks.
+
 
 Adapter-specific limitations should be represented as adapter capabilities, adapter behavior, or compatibility notes rather than generalized into Dogwalk's domain model.
 
@@ -1268,23 +793,13 @@ The following language appears in Git history and is not canonical for productio
 - The public landing page still presents the architecture through Park's dog-walk scene; a follow-up replaces it with a plain account.
 
 - Should the Session Orchestrator ever act without a live User utterance, for example starting a follow-up Prompt Turn after a failure? That is an authorization question first, and the current answer is no.
-- Resolved: the Session Orchestrator learns how Re-enrollment or Challenge Practice ended when the call returns to it (the outcome's name, never a level or score).
+
 - Resolved: the Session Orchestrator's persistent context is compacted voluntarily into its Memory (see Memory), readable on a Paired Browser. Also resolved: a Sandbox replacement or reaping keeps it (see Identity and Hosting Lifecycle), and it has no expiry of its own, living exactly as long as its User (see Memory). Still open: should parts of the Memory also become notes in the Workspace, the way a coworker's notebook would be? If playtests show a stale Memory misleading a User back after a long absence, a rewrite on the first call after a long gap is the proposed remedy, not expiry.
-- Snoozing (Session Orchestrator): news carried by a returning call's call_started (invitees, a Challenge Practice outcome) now reaches the User at their first request rather than at connection. Should any of it wake the Orchestrator, and should events whose spoken effect needs no judgment (an unclaimed Pairing Code) be spoken by the harness, as Progress Beats are, instead of waking it?
+
 - When a newer Handoff arrives while work for an older one is in flight, which supersession rules belong in deterministic code rather than Orchestrator judgment?
 
 - Notes: a caller may call in only to leave a note on the Sandbox or to hear notes other sessions left. Notes go through an Agent (a session writes or reads them in a Prompt Turn); where they live, such as a Workspace folder or a long-lived note-keeping session, is undecided.
-- Invitations: should a successful Registration by Invitation continue straight into the new User's first call rather than hanging up? Should the Diagnostics Surface draw the invitation graph, and should an operator be able to raise or lower a User's active-Invitation limit?
-- Resolved: a spoken Handle plus Identity Challenges lets a User call from any telephone (see Roaming). Also resolved: an inactive User is reaped after 365 days (see Identity and Hosting Lifecycle), and Users per phone are not capped; a Registration cooldown slows one phone minting Users (see Registration). Still open: how many failed Identity Check attempts pause a Handle, and for how long.
-- Challenge Practice tells a caller how their voice scores, round after round, so it is also an oracle for tuning an impersonation (a recording or voice converter) before a real Identity Check. It is reached from inside an admitted call, and while Home checks are in shadow mode a spoofed Home number is one (see `ACCESS_THREAT_MODEL.md`, Accepted risks); should practice rounds count toward the same attempt limits once enforcement exists?
-- Resolved: reaping a User forgets their Voice Session and strips the words from their calls' diagnostic records (see Identity and Hosting Lifecycle). Still open: should call text expire independently of reaping, for every User (for example after 90 days)? Today a User who keeps calling has every call's words kept in the diagnostic records with no retention period. And when the Identity Check's enforcement makes an abandoned Handle a more useful impersonation target, should the User reap age shorten (180 days is the defensible shorter choice)?
-- Should the Identity Check ever collect more voice evidence during the conversation, or does whole-call collection need its own consent and retention decision?
-- Shadow Identity Check: what evidence (genuine and impostor levels across conditions, wrong-phrase and thin-speech rates, `wait_ms`) is enough to turn on enforcement, and does enforcement start with Home calls before Roaming exists? The registration prompt accepts a Handle only while Roaming admission is on; should it also do so in shadow mode, so a User calling from a phone that is not a Home can be challenged without being admitted? Should Roaming challenges against a User count toward that User's taught-once count, or Challenge Practice rounds toward it? Registration's enrollment does not yet create the new Sandbox while it runs, and does not use the spoken Invite Code as speech.
-- The name path trades security for smoothness by a tunable window. In shadow mode it opens nothing new: every Home call connects whatever its score, and spoofing caller ID already skips the voice evidence. Once enforcement exists, its weaker evidence matters: a Handle is short and public to anyone the User has told it, and even with the carrier phrase ("this is anchor antelope") an answer is near the verifier's own speech floor (1 s measured); a bare Handle often falls below it and yields no score at all. What should an enforcing name path do with an unscored or thin answer (admit, or fall back to a sentence)? Should the window count only calls whose check admitted, since today any call attributed to the User renews it, including one placed with a spoofed caller ID? Name-path records carry `mode: "name"` so playtests can compare their cosines and speech seconds with sentences before deciding.
-- Resolved: Re-enrollment is reachable after Roaming admission (its own three challenges are stronger than a shadow Home check), a Voice Reference changes at most once a day, and a different voice is a Voice Transfer the current voice confirms. A User whose voice no longer matches from any setting, with nobody whose voice does to agree, recovers through the operator (see Voice Transfer). Still open: should failed Re-enrollment checks count toward a Handle's attempt limits, since, like Challenge Practice, each one tells the caller a level? And a verifier whose new embedding space cannot compare with the old reference still leaves every User to the operator.
-- Roaming admission: what evidence turns it on (it rests on the same small sample as the threshold: no human impostors or clone test yet)? Should several rounds combine into one decision (a mean or a majority over more, cheaper rounds) instead of every round passing on its own? Should Roaming speak a coarser level than Home, or none, since each level is feedback for tuning an impersonation? Are three failures per Handle and five per number per day right, given that pausing a Handle is also a way for anyone to keep its User from Roaming for a day, and that one attempt at a time lets a caller who holds a call open keep the User from Roaming for its length? A User who only roams never hears the Roaming notice, which waits for a call not admitted by Roaming; should it reach them some other way? Re-homing after a Roaming admission (explicit, spoken, confirmed) is not built.
-- Access (see `ACCESS_THREAT_MODEL.md`): which durable-access operations (pairing, Invitations, Handle rename, Re-enrollment, credentials an Agent writes) can be separated from ordinary Sandbox work? Should a Paired Browser or an Access Grant need a matched Identity Check, or should a grant end when its call ends? Should the User have a spoken way to end a group's access short of hanging up? Should accounting gain per-User caps (a call time limit, an inference budget per Sandbox, a User in `audit_log`)?
-- Voice Donations: how long is donated audio kept? Today it stays until the operator deletes it on request or decides otherwise; a fixed retention period, and whether the consent script should state it, is undecided. Should a donor be able to delete their own session by voice without an identifier being spoken to them?
+- Access: what inactivity rule, if any, should retire a number before reassignment? How should guest spending be isolated from the operator and other callers?
 - Is there a limit on how many Managed Sessions the Voice Agent attends at once, and who decides when to let one go?
 
 - Should the Voice Frontend also receive recent conversation directly (as provider session history at call start), rather than only through the Session Orchestrator's reorienting speech?
@@ -1294,7 +809,7 @@ The following language appears in Git history and is not canonical for productio
 - The Opening's welcome line is written when a call ends; how stale may it become (for example after days, or after work that changed what is unfinished) before Dogwalk prefers the neutral fallback?
 - A Managed Session's directory is fixed at creation, so work spanning two projects needs two Managed Sessions or a shared parent directory. Should Create Managed Session accept additional directories if the Agent supports them?
 - Is a project an Agent Hosting fact (a directory found in the Sandbox) or a Session Management concept with its own identity, for example so a Managed Session survives a clone being moved or re-cloned?
-- Now that the Identity Check, not caller ID, establishes identity, should the Opening's STIR/SHAKEN attestation remain, or is it a diagnostic to remove once attestation is understood across carriers?
+
 
 - Elicitations: how does an OpenCode session form reach the voice surface? Until Dogwalk answers forms, an unanswered form leaves its Prompt Turn waiting.
 - Co-presence: should the Session Orchestrator be told about activity that originated from a co-present client, and how should a turn that ended between calls be reported beyond the next call's Opening?

@@ -1,11 +1,11 @@
 ---
 name: first-call-tour
-description: call_started has first_call true (the caller has just registered and their sandbox is still being set up), or a caller asks for a tour of how Dogwalk works on the phone.
+description: call_started has first_call true or a caller asks for a tour of how Dogwalk works on the phone.
 ---
 
-This is the caller's first call. Their sandbox is being created, which takes a minute or two, and the opening already said so. Use the wait for a short spoken tour, so that by the time agent_connected arrives they know how to work with you.
+On a first call the Opening already asked what they want to do. Take their request immediately. If the Sandbox is starting, say that you can plan the work together meanwhile. Offer one example if needed: "Ask me to make a web page or work on a repository." Stop there unless the caller asks for a tour.
 
-Deliver it in three or four separate say calls, each one or two short sentences, in this order. After the first, wait for the Voice Frontend's next handoff or a short pause rather than sending everything at once; the caller can interrupt at any point, and an interruption always wins over the tour. If they ask something, answer it and only resume the tour if they want.
+For a requested tour, speak one or two short sentences at a time. Answer interruptions immediately.
 
 1. What this is: the caller talks to you, the Voice Agent; coding sessions do the actual work (reading code, writing it, running things) in the caller's own sandbox. You start work in them, check on them, and pass along what they report. Invite them to interrupt anytime.
 2. The keypad: pound makes you stop talking, one gives an instant status of every session, zero repeats the last thing said, and star opens a small emergency menu (restart the sandbox, recovery options) for when talking is not working. Everything else, like pairing a screen, is just asked for.

@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["playwright"]
 # ///
-"""Synthetic browser regression for the read-only invitation graph.
+"""Synthetic browser regression for the read-only vouch graph.
 
     uv run --script cf_worker/admin_test.py
 
@@ -34,33 +34,15 @@ def main():
     # Users 1 and 2 have deliberately identical masked suffixes: navigation must use identity,
     # not labels.
     phones = ["+15555550101", "+15556660101", "+15557770101"]
-    handles = [None, None, "amber falcon", None]
+
     registrations = [
-        {"diagnostic_id": f"user-{i + 1}", "user_id": i + 1, "handle": handles[i],
+        {"diagnostic_id": f"user-{i + 1}", "user_id": i + 1, "root": i == 0,
          "phone_number": phones[i] if i < 3 else None, "home_used_at": T0 + i if i < 3 else None,
          "registered_at": T0 + i, "last_seen_at": T0 + i, "reaped_at": T0 + 50 if i == 3 else None,
-         "voice_enrolled": 1 if i == 2 else 0}
+         "state": "running" if i < 3 else "revoked"}
         for i in range(4)
     ]
-    invitations = []
-    for i in range(3):
-        redeemed = i < 2
-        invitations.append({
-            "diagnostic_id": f"invitation-{i + 1}", "code_words": f"synthetic invitation {i}",
-            "inviter_id": f"user-{i + 1}", "inviter_handle": handles[i],
-            "invitee_id": f"user-{i + 2}" if redeemed else None,
-            "invitee_handle": handles[i + 1] if redeemed else None,
-            "invitee_phone": phones[i + 1] if redeemed else None,
-            "recipient_phone": None if redeemed else "+15558880101",
-            "recipient_confirmed_at": None if redeemed else T0,
-            "status": "redeemed" if redeemed else "revoked",
-            "minted_at": T0, "expires_at": T0 + 86400,
-            "registered_at": T0 + i if redeemed else None,
-            "redeemed_at": T0 + i if redeemed else None,
-            "hidden_at": T0 + 10, "revoked_at": None if redeemed else T0 + 10,
-        })
-    # External text is rendered as text, never HTML.
-    invitations[0]["code_words"] = '<img src=x onerror="window.__injected=1">'
+    vouches = [{"sponsor": "user-1", "recipient": "user-2"}, {"sponsor": "user-2", "recipient": "user-3"}]
     errors = []
     requests = []
     with sync_playwright() as playwright:
@@ -77,16 +59,12 @@ def main():
                 requests.append(verbose)
                 data = {"verbose": verbose, "generated_at": T0 + 60,
                         "registrations": copy.deepcopy(registrations),
-                        "invitations": copy.deepcopy(invitations), "live_calls": [], "audit": []}
+                        "vouches": vouches, "live_calls": [], "audit": []}
                 if not verbose:
                     for r in data["registrations"]:
                         if r["phone_number"]:
                             r["phone_number"] = "********0101"
-                    for v in data["invitations"]:
-                        del v["code_words"]
-                        for key in ("invitee_phone", "recipient_phone"):
-                            if v[key]:
-                                v[key] = "********0101"
+
                 request.fulfill(body="event: state\ndata: " + json.dumps(data) + "\n\n",
                                 content_type="text/event-stream")
             else:
@@ -94,41 +72,22 @@ def main():
 
         page.route(ORIGIN + "/**", route)
         page.goto(ORIGIN + "/admin")
-        page.get_by_text("Invitations (including hidden)", exact=True).wait_for()
-        assert not any(phone in page.locator("body").inner_text() for phone in phones)
-        # Follow the same hidden edge across a privacy-mode change.
-        page.locator("#tree button").filter(has_text="not registered").click()
+        page.locator("#tree button").filter(has_text="Root:").click()
         detail = page.locator("#detail")
-        assert "no registered invitee" in detail.inner_text().lower(), (detail.inner_text(), errors)
-        assert "hidden (enable verbose)" in detail.inner_text()
+        assert not any(phone in page.locator("body").inner_text() for phone in phones)
+        detail.get_by_role("button", name="Vouches for ********0101").click()
         page.locator("#verbose").check()
-        # Handles are not masked, so wait for something only the verbose lens shows.
-        detail.get_by_text("+15558880101", exact=True).wait_for()
-        page.get_by_role("button", name="Inviter: amber falcon", exact=True).click()
-        assert "amber falcon" in detail.locator(".dhead").inner_text()
-        assert "voice enrolled\tyes" in detail.inner_text().lower(), detail.inner_text()
-        assert phones[2] in detail.inner_text()
-        detail.get_by_role("button", name="Invited by " + phones[1], exact=True).click()
-        detail.get_by_role("button", name="Inviter: " + phones[1], exact=True).click()
-        detail.get_by_role("button", name="Invited by " + phones[0], exact=True).click()
-        assert "Registered invitee: " + phones[1] in detail.inner_text()
-        assert invitations[0]["code_words"] in detail.inner_text()
-        assert page.evaluate("window.__injected") is None
-        assert detail.locator("img").count() == 0
-        assert page.locator("#tree button").filter(has_text="reaped").count() == 1
-        assert page.locator("#tree button").filter(has_text=phones[0] + " \u2192 " + phones[1]).count() == 1
-        assert page.locator("#tree button").filter(has_text=phones[1] + " \u2192 amber falcon").count() == 1
-        # Masked labels collide, but links still reach the correct generation.
+        detail.get_by_role("cell", name=phones[1], exact=True).wait_for()
+        detail.get_by_role("button", name="Vouches for " + phones[2]).click()
+        detail.get_by_role("button", name="Vouched for by " + phones[1]).click()
+        assert "Root: " + phones[0] in detail.inner_text()
         page.locator("#verbose").uncheck()
-        detail.get_by_text("hidden (enable verbose)", exact=True).wait_for()
-        detail.get_by_role("button", name="Registered invitee: ********0101", exact=True).click()
-        assert detail.get_by_role("button", name="Invited by ********0101", exact=True).count() == 1
-        assert detail.get_by_role("button", name="amber falcon / redeemed / hidden", exact=True).count() == 1
+        detail.get_by_role("cell", name="********0101", exact=True).wait_for()
         assert not any(phone in page.locator("body").inner_text() for phone in phones)
         assert requests[:3] == [False, True, False], requests
         assert not errors, errors
         browser.close()
-    print("admin invitation graph browser checks passed")
+    print("admin vouch graph browser checks passed")
 
 
 if __name__ == "__main__":

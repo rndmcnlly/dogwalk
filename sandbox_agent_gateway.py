@@ -103,7 +103,7 @@ def read_state(path: Path) -> Service | None:
 # its tools expect the usual name.
 def agent_environment() -> dict[str, str]:
     environment = dict(os.environ)
-    if key := environment.get("DOGWALK_OPENAI_API_KEY"):
+    if key := environment.get("DOGWALK_GUEST_OPENAI_API_KEY") or environment.get("DOGWALK_OPENAI_API_KEY"):
         environment["OPENAI_API_KEY"] = key
     return environment
 
@@ -797,6 +797,10 @@ server.serve_forever()
 
 
 async def run_test() -> None:
+    from unittest.mock import patch
+    for name in ("DOGWALK_OPENAI_API_KEY", "DOGWALK_GUEST_OPENAI_API_KEY"):
+        with patch.dict(os.environ, {name: "synthetic-placeholder"}, clear=True):
+            assert agent_environment() == {name: "synthetic-placeholder", "OPENAI_API_KEY": "synthetic-placeholder"}
     root = Path(tempfile.mkdtemp(prefix="agent-gateway-test-"))
     # A cgroup v2 tree whose limit sits on the parent of the gateway's own cgroup.
     cgroups = root / "cgroup"

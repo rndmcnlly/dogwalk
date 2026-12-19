@@ -85,7 +85,7 @@ const when=(v)=>v?new Date(v*1000).toLocaleString():"never";
 const clock=(v)=>v?new Date(v*1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}):"";
 const elapsed=(from,now)=>{const s=Math.max(0,(now||0)-(from||0));return Math.floor(s/60)+"m "+(s%60)+"s"};
 
-let DATA={registrations:[],invitations:[],live_calls:[],audit:[],verbose:false};
+let DATA={registrations:[],vouches:[],live_calls:[],audit:[],verbose:false};
 let SEL=null; // {kind, id}
 
 // --- tree ---------------------------------------------------------------
@@ -124,28 +124,19 @@ function renderTree(){
     t.append(node(1,{kind:"sandbox",id:r.diagnostic_id,icon:"\\u25eb",cls:"mut",label:userLabel(r)+" \\u00b7 "+sandboxLabel(r),state:r.state||"unknown",onSelect:true}));
   });
 
-  // ROOT: Access Control: Users, and historical Invitations and their Registration edges.
+  // ROOT: Access Control: Users and their current vouches.
   t.append(node(0,{root:true,icon:"\\u2691",label:"Access Control",count:DATA.registrations.length,tag:"access"}));
   DATA.registrations.forEach((r)=>{
     t.append(node(1,{kind:"registration",id:r.diagnostic_id,icon:"\\u260e",cls:r.reaped_at?"mut":"blu",label:userLabel(r),onSelect:true}));
   });
-  t.append(node(1,{root:true,label:"Invitations (including hidden)",count:DATA.invitations.length}));
-  DATA.invitations.forEach((v)=>{
-    t.append(node(2,{kind:"invitation",id:v.diagnostic_id,label:inviterLabel(v)+" \\u2192 "+inviteeLabel(v)+(v.hidden_at?" (hidden)":""),state:v.status,onSelect:true}));
-  });
-  // Numbers that registered several Users in 30 days: no cap applies, so this is for the operator's eye.
-  const busy=DATA.busy_numbers||[];
-  t.append(node(1,{root:true,label:"Numbers registering several Users (30 days)",count:busy.length}));
-  busy.forEach((b)=>t.append(el("div",b.phone_number+" \\u00b7 "+b.registrations+" Registrations, last "+when(b.last_registered_at),"standby")));
+
 
   // ROOT: Event Log (wired via audit)
   t.append(node(0,{kind:"eventlog",id:"all",root:true,icon:"\\u2630",label:"Event Log",count:DATA.audit.length,tag:"audit",onSelect:true}));
 }
-// A User is named by Handle; one without a Handle shows its Home, or that it was reaped.
-function userLabel(r){return r.handle||r.phone_number||(r.reaped_at?"reaped":"no handle")}
+function userLabel(r){return (r.root?"Root: ":"")+(r.phone_number||"revoked")}
 function userById(id){return DATA.registrations.find((r)=>r.diagnostic_id===id)}
-function inviterLabel(v){const r=userById(v.inviter_id);return v.inviter_handle||(r?userLabel(r):"reaped")}
-function inviteeLabel(v){if(!v.invitee_id)return "not registered";const r=userById(v.invitee_id);return v.invitee_handle||(r?userLabel(r):"reaped")}
+
 function sandboxLabel(r){return r.provider_id==="assigned"?"assigned":(r.provider_id?String(r.provider_id).slice(0,10)+"\\u2026":"unassigned")}
 
 // --- detail -------------------------------------------------------------
@@ -155,7 +146,7 @@ function renderDetail(){
   if(SEL.kind==="call")return renderCall(d,DATA.live_calls.find((c)=>c.call_sid===SEL.id));
   if(SEL.kind==="sandbox"||SEL.kind==="registration")return renderReg(d,DATA.registrations.find((r)=>r.diagnostic_id===SEL.id),SEL.kind);
   if(SEL.kind==="eventlog")return renderAudit(d);
-  if(SEL.kind==="invitation")return renderInvitation(d,DATA.invitations.find((v)=>v.diagnostic_id===SEL.id));
+
   d.append(el("div","select a node","standby"));
 }
 function crumb(d,parts){const c=el("div",undefined,"crumb");parts.forEach((p,i)=>{if(i)c.append(el("b"," \\u203a "));c.append(document.createTextNode(p))});d.append(c)}
@@ -187,8 +178,7 @@ function renderReg(d,r,kind){
       "registered "+when(r.registered_at)+" \\u00b7 last seen "+when(r.last_seen_at));
     const u=el("div",undefined,"sec");u.append(el("h4","User"));
     const ut=el("table"),ub=el("tbody");
-    [["Handle",r.handle||"\\u2014"],["Home",r.phone_number||"none"],["Home last used",when(r.home_used_at)],
-     ["Voice enrolled",r.voice_enrolled?"yes":"no"],["Reaped",when(r.reaped_at)]]
+    [["Number",r.phone_number||"none"],["Root",r.root?"yes":"no"],["Revoked",when(r.reaped_at)]]
       .forEach(([k,v])=>{const tr=el("tr");tr.append(el("th",k),el("td",v));ub.append(tr)});
     ut.append(ub);u.append(ut);d.append(u);
   }
@@ -198,39 +188,22 @@ function renderReg(d,r,kind){
   rows.forEach(([k,v])=>{const tr=el("tr");tr.append(el("th",k),el("td",v));body.append(tr)});
   tb.append(body);s.append(tb);d.append(s);
   if(kind==="registration"){
-    const graph=el("div",undefined,"sec");graph.append(el("h4","Invitation provenance"));
-    const incoming=DATA.invitations.filter((v)=>v.invitee_id===r.diagnostic_id);
-    if(!incoming.length)graph.append(el("div","No User-created Invitation recorded for this Registration.","standby"));
-    incoming.forEach((v)=>graph.append(invitationLink(v,"Invited by "+inviterLabel(v))));
-    const outgoing=DATA.invitations.filter((v)=>v.inviter_id===r.diagnostic_id);
-    graph.append(el("h4","Invitations created (including hidden): "+outgoing.length));
-    outgoing.forEach((v)=>graph.append(invitationLink(v,inviteeLabel(v)+" / "+v.status+(v.hidden_at?" / hidden":""))));
+    const graph=el("div",undefined,"sec");graph.append(el("h4","Vouches"));
+    for(const v of DATA.vouches){
+      if(v.sponsor===r.diagnostic_id)graph.append(registrationLink(v.recipient,"Vouches for "+userLabel(userById(v.recipient))));
+      if(v.recipient===r.diagnostic_id)graph.append(registrationLink(v.sponsor,"Vouched for by "+userLabel(userById(v.sponsor))));
+    }
     d.append(graph);
   }
   const nw=el("div",undefined,"sec");nw.append(el("h4","Managed Sessions on this sandbox"),el("div","Session Management telemetry not wired yet.","standby"));d.append(nw);
 }
-function invitationLink(v,label){
-  const b=el("button",label,"node");b.addEventListener("click",()=>{SEL={kind:"invitation",id:v.diagnostic_id};renderDetail()});return b;
-}
+
 function registrationLink(id,label){
   const r=DATA.registrations.find((r)=>r.diagnostic_id===id);
   if(!r)return el("span",label);
   const b=el("button",label,"node");b.addEventListener("click",()=>{SEL={kind:"registration",id:r.diagnostic_id};renderDetail()});return b;
 }
-function renderInvitation(d,v){
-  if(!v){d.append(el("div","Invitation not found","standby"));return}
-  head(d,["Access Control","Invitations"],v.code_words||"Invitation","blu",v.status+(v.hidden_at?" / hidden from inviter's list":""));
-  const s=el("div",undefined,"sec");s.append(el("h4","Inviter \\u2192 Invitation \\u2192 registered invitee"));
-  s.append(registrationLink(v.inviter_id,"Inviter: "+inviterLabel(v)));
-  if(v.invitee_id)s.append(registrationLink(v.invitee_id,"Registered invitee: "+inviteeLabel(v)));
-  else s.append(el("div","No registered invitee. An intended recipient is not a verified User.","standby"));
-  const tb=el("table"),body=el("tbody");
-  const rows=[["Invite Code words",v.code_words||"hidden (enable verbose)"],["Status",v.status],["Created",when(v.minted_at)],["Expires",when(v.expires_at)],
-    ["Intended recipient",v.recipient_phone||"unbound"],["Redeemed from",v.invitee_phone||"\\u2014"],["Recipient readback confirmed",when(v.recipient_confirmed_at)],
-    ["Redeemed",when(v.redeemed_at)],["Registered",when(v.registered_at)],["Revoked",when(v.revoked_at)],["Hidden",when(v.hidden_at)]];
-  rows.forEach(([k,value])=>{const tr=el("tr");tr.append(el("th",k),el("td",value));body.append(tr)});
-  tb.append(body);s.append(tb);s.append(el("div","Read-only history: hiding or revoking an Invitation does not remove a Registration or invitation edge.","standby"));d.append(s);
-}
+
 function renderAudit(d){
   head(d,["Event Log"],"Audit tail","","most recent "+DATA.audit.length+" events \\u00b7 "+(DATA.verbose?"verbose":"redacted"));
   const wrap=el("div",undefined,"tail");

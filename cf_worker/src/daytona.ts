@@ -16,6 +16,7 @@ import type { Env } from "./types";
 
 export interface DaytonaSandbox {
   id: string;
+  name?: string;
   status: string;
   error?: string | null;
   toolbox_proxy_url?: string | null;

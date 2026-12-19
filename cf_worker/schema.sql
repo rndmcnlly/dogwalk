@@ -1,64 +1,73 @@
--- Dogwalk phone registration schema.
-
--- NULL expires_at means the invite never expires. NULL max_uses means it may
--- register any number of phones; otherwise max_uses must be positive.
-CREATE TABLE IF NOT EXISTS invite_codes (
-  code_words TEXT PRIMARY KEY,
-  minted_at  INTEGER NOT NULL DEFAULT (unixepoch()),
-  expires_at INTEGER,
-  max_uses   INTEGER CHECK (max_uses IS NULL OR max_uses > 0)
-);
-
--- A User (DOMAIN.md, Access Control): a spoken Handle, an opaque identity_hash that keys the
--- User's Durable Objects and provider label, Registration provenance (invite_code,
--- registered_at, registered_from), and at most one Home number, which is Home to at most one
--- User. A reaped User (index.ts, reapUsers) keeps its row as provenance with handle and
--- home_phone cleared; forgotten_at records that its Voice Session and call text were wiped.
+-- One User per uninterrupted period of access. The opaque key names the VoiceSession and Sandbox.
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY,
-  handle TEXT UNIQUE,
   identity_hash TEXT NOT NULL UNIQUE,
-  invite_code TEXT NOT NULL REFERENCES invite_codes(code_words),
   registered_at INTEGER NOT NULL,
   last_seen_at INTEGER,
   home_phone TEXT UNIQUE,
   home_used_at INTEGER,
   reaped_at INTEGER,
-  -- Scored Home Identity Challenges, so the ritual is taught in full only the first few times.
-  challenges_completed INTEGER NOT NULL DEFAULT 0,
-  -- The number the Registration came from: the Registration cooldown counts it.
-  registered_from TEXT,
-  -- The Registration call, which is never linked to the User; forgetting strips its text too.
   registered_call_sid TEXT,
   forgotten_at INTEGER
 );
 
-CREATE INDEX IF NOT EXISTS idx_users_invite ON users(invite_code);
-CREATE INDEX IF NOT EXISTS idx_users_registered_from ON users(registered_from, registered_at);
+-- Cutover archives all former identities, including the former operator.
+CREATE TABLE IF NOT EXISTS archived_users AS SELECT * FROM users WHERE 0;
+CREATE UNIQUE INDEX IF NOT EXISTS archived_users_id ON archived_users(id);
+CREATE TABLE IF NOT EXISTS pending_sandbox_creates (
+  name TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  next_check INTEGER NOT NULL DEFAULT 0,
+  checks INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS access_root (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  user_id INTEGER NOT NULL UNIQUE REFERENCES users(id)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_root_update BEFORE UPDATE ON access_root
+BEGIN SELECT RAISE(ABORT, 'immutable root'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_root_delete BEFORE DELETE ON access_root
+BEGIN SELECT RAISE(ABORT, 'immutable root'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_root_insert BEFORE INSERT ON access_root
+WHEN EXISTS (SELECT 1 FROM access_root)
+  OR NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.user_id AND home_phone IS NOT NULL AND reaped_at IS NULL)
+BEGIN SELECT RAISE(ABORT, 'invalid root'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_root_user BEFORE UPDATE OF id, home_phone, reaped_at, identity_hash ON users
+WHEN OLD.id = (SELECT user_id FROM access_root)
+BEGIN SELECT RAISE(ABORT, 'immutable root identity'); END;
+CREATE TRIGGER IF NOT EXISTS no_root_replacement BEFORE INSERT ON users
+WHEN EXISTS (SELECT 1 FROM users u JOIN access_root r ON u.id=r.user_id
+  WHERE u.id=NEW.id OR u.home_phone=NEW.home_phone OR u.identity_hash=NEW.identity_hash)
+BEGIN SELECT RAISE(ABORT, 'immutable root identity'); END;
 
--- Invitations: a User invites another person by voice. Each Invitation extends one
--- single-use Invite Code row (same words, so the registration ritual is unchanged) with its
--- inviter, an optional bound recipient number, revocation, and hiding. Rows are never deleted:
--- redeemed_by_user_id is the inviter -> invitation -> invitee edge, and redeemed_from the
--- number that redeemed it.
-CREATE TABLE IF NOT EXISTS invitations (
-  code_words TEXT PRIMARY KEY REFERENCES invite_codes(code_words),
-  inviter_user_id INTEGER NOT NULL REFERENCES users(id),
-  recipient_phone TEXT,
-  recipient_confirmed_at INTEGER,
-  revoked_at INTEGER,
-  hidden_at INTEGER,
-  redeemed_by_user_id INTEGER UNIQUE REFERENCES users(id),
-  redeemed_from TEXT,
-  redeemed_at INTEGER,
-  -- How the invitee's Registration went, for the inviter's next call (invitations.ts, inviteeNews).
-  onboarding_call_sid TEXT,
-  enrollment_answers INTEGER NOT NULL DEFAULT 0,
-  enrollment_outcome TEXT,
-  onboarding_noticed TEXT
+-- Edges reference one lifetime of a number. Re-admission creates a new User.
+CREATE TABLE IF NOT EXISTS vouches (
+  sponsor_id INTEGER NOT NULL REFERENCES users(id),
+  recipient_id INTEGER NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (sponsor_id, recipient_id),
+  CHECK (sponsor_id <> recipient_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_invitations_inviter ON invitations(inviter_user_id);
+-- UNION visits each User once, including in a cycle. No root means no access.
+CREATE VIEW IF NOT EXISTS active_users AS
+WITH RECURSIVE reachable(id) AS (
+  SELECT u.id FROM access_root r JOIN users u ON u.id = r.user_id
+    WHERE u.reaped_at IS NULL AND u.home_phone IS NOT NULL
+  UNION
+  SELECT u.id FROM reachable r JOIN vouches v ON v.sponsor_id = r.id
+    JOIN users u ON u.id = v.recipient_id
+    WHERE u.reaped_at IS NULL AND u.home_phone IS NOT NULL
+)
+SELECT u.* FROM users u JOIN reachable r ON r.id = u.id;
+
+CREATE TRIGGER IF NOT EXISTS valid_vouch BEFORE INSERT ON vouches
+WHEN NOT EXISTS (SELECT 1 FROM active_users WHERE id = NEW.sponsor_id)
+  OR NEW.recipient_id = (SELECT user_id FROM access_root)
+  OR NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.recipient_id AND home_phone IS NOT NULL AND reaped_at IS NULL)
+BEGIN SELECT RAISE(ABORT, 'invalid vouch'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_vouch BEFORE UPDATE ON vouches
+BEGIN SELECT RAISE(ABORT, 'retract a vouch before replacing it'); END;
 
 -- Agent Hosting projection, separate from Registration. provider_id is NULL while one caller
 -- owns provisioning; the provider label derives from users.identity_hash.
@@ -89,31 +98,6 @@ CREATE TABLE IF NOT EXISTS sandbox_deletions (
   noticed_at INTEGER
 );
 
--- Handles a User left behind by renaming or by being reaped. A retired Handle is
--- not offered again until HANDLE_QUARANTINE_SECONDS (handles.ts) have passed.
-CREATE TABLE IF NOT EXISTS retired_handles (
-  handle TEXT PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id),
-  retired_at INTEGER NOT NULL
-);
-
--- A User's enrolled speaker embedding (JSON array), never audio, tagged with the embedding
--- space (weights, preprocessing, normalization) that produced it.
-CREATE TABLE IF NOT EXISTS voice_references (
-  user_id INTEGER PRIMARY KEY REFERENCES users(id),
-  embedding_space TEXT NOT NULL,
-  embedding TEXT NOT NULL,
-  enrolled_at INTEGER NOT NULL
-);
-
--- Transient state between speech recognition and confirmation.
-CREATE TABLE IF NOT EXISTS claim_attempt (
-  call_sid     TEXT PRIMARY KEY,
-  phone_number TEXT NOT NULL,
-  code_words   TEXT NOT NULL,
-  ts           INTEGER NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS audit_log (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   ts           INTEGER NOT NULL,
@@ -137,19 +121,15 @@ CREATE TABLE IF NOT EXISTS voice_calls (
   -- W3C trace context minted when the call begins; see migrations/2026-11-10-voice-call-trace.sql.
   trace_id TEXT,
   span_id TEXT,
-  -- The call's User once known; a roaming call's number will not identify it.
-  user_id INTEGER REFERENCES users(id),
-  -- How the caller got in (JSON), written once when the Identity Check concludes; the
-  -- Opening tells the Session Orchestrator. See identity_check.ts.
-  identity TEXT,
-  -- How a flow the call was handed to ended (JSON { flow, outcome }), until the Voice Agent
-  -- reconnects and call_started reports it. See migrations/2026-11-15-returned-from.sql.
-  returned_from TEXT
+  user_id INTEGER REFERENCES users(id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_voice_calls_user ON voice_calls(user_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_voice_calls_live
   ON voice_calls(ended_at, last_activity_at);
+
+CREATE VIEW IF NOT EXISTS diagnostic_calls AS SELECT * FROM voice_calls c
+ WHERE NOT EXISTS (SELECT 1 FROM archived_users a WHERE a.id=c.user_id OR a.registered_call_sid=c.call_sid);
 
 CREATE TABLE IF NOT EXISTS call_activity (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -195,66 +175,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_call_activity_twilio_event_key
 CREATE TABLE IF NOT EXISTS call_handoffs (
   call_sid TEXT PRIMARY KEY,
   phone_number TEXT NOT NULL,
-  action TEXT NOT NULL CHECK (action IN ('hangup', 'recovery', 'donation', 'practice', 'reenrollment')),
+  action TEXT NOT NULL CHECK (action IN ('hangup', 'recovery')),
   created_at INTEGER NOT NULL
 );
-
--- Transient state of one challenge round (challenge_rounds.ts) of Challenge Practice, the
--- Identity Check, or enrollment, shared by the round's webhooks and its Media Stream: the
--- phrase, the User it is scored against or enrolls, the current take (each replay of the
--- phrase on request gets a new stream), whether its transcript matched, and the verifier's
--- result. The spec_ columns hold the latest speculative score, started at the end of the answer
--- before the transcript arrived (discarded unused unless the phrase matched); heard_ms and
--- speculative record whether it was used and its head start. Never audio. An enrollment round
--- keeps its answer's embedding until the Voice Reference is computed; every row of a ritual is
--- deleted when the ritual ends.
-CREATE TABLE IF NOT EXISTS challenge_rounds (
-  call_sid TEXT NOT NULL,
-  round INTEGER NOT NULL,
-  ritual TEXT NOT NULL CHECK (ritual IN ('practice', 'identity', 'enrollment')),
-  user_id INTEGER NOT NULL,
-  phrase TEXT NOT NULL,
-  take INTEGER NOT NULL DEFAULT 0,
-  state TEXT NOT NULL CHECK (state IN ('listening', 'scoring', 'scored', 'skipped')),
-  streamed INTEGER NOT NULL DEFAULT 0,
-  cosine REAL,
-  speech_seconds REAL,
-  error TEXT,
-  cold INTEGER,
-  embedding_space TEXT,
-  embedding TEXT,
-  heard_ms INTEGER,
-  spec_seq INTEGER,
-  spec_started_ms INTEGER,
-  spec_cosine REAL,
-  spec_speech_seconds REAL,
-  spec_error TEXT,
-  spec_cold INTEGER,
-  spec_embedding_space TEXT,
-  spec_embedding TEXT,
-  speculative INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  PRIMARY KEY (call_sid, round)
-);
-
--- Roaming attempts while Roaming admission is on (identity_check.ts): one per Voice Call and
--- named User, written before the first challenge. failures counts unmatched voices on matched
--- phrases (never wrong phrases or thin speech); recent failures pause Roaming for the Handle
--- and from the number. The User's next Home Opening reports them (noticed_at). Rows older than
--- 90 days are pruned.
-CREATE TABLE IF NOT EXISTS roaming_attempts (
-  call_sid TEXT NOT NULL,
-  user_id INTEGER NOT NULL REFERENCES users(id),
-  phone_number TEXT NOT NULL,
-  started_at INTEGER NOT NULL,
-  failures INTEGER NOT NULL DEFAULT 0,
-  admitted_at INTEGER,
-  noticed_at INTEGER,
-  PRIMARY KEY (call_sid, user_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_roaming_attempts_user ON roaming_attempts(user_id, started_at);
-CREATE INDEX IF NOT EXISTS idx_roaming_attempts_phone ON roaming_attempts(phone_number, started_at);
 
 -- Spoken Pairing Code: public rendezvous, hashed secret, bounded online guesses.
 CREATE TABLE IF NOT EXISTS pairing_codes (
