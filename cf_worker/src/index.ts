@@ -477,7 +477,7 @@ async function reapSandboxes(env: Env): Promise<void> {
             COALESCE((SELECT MAX(c.started_at) FROM voice_calls c WHERE c.user_id = s.user_id), s.created_at) AS last_call_at
        FROM sandbox_assignments s
       WHERE s.user_id <> (SELECT user_id FROM access_root) AND s.provider_id IS NOT NULL AND s.created_at < ?1
-        AND s.work_until <= unixepoch() AND ${userIdleSince("s.user_id")}
+        AND s.work_until = 0 AND ${userIdleSince("s.user_id")}
       ORDER BY last_call_at LIMIT ?2`,
   ).bind(cutoff, SANDBOX_REAP_BATCH).all<ReapCandidate>();
   for (const candidate of results) {
@@ -491,7 +491,7 @@ async function reapSandboxes(env: Env): Promise<void> {
     }
     // Both statements see the same idleness: a call arriving now either blocks the reap or finds
     // the assignment already cleared and provisions fresh.
-    const reap = `user_id = ?2 AND provider_id = ?3 AND work_until <= unixepoch() AND ${userIdleSince("?2")}`;
+    const reap = `user_id = ?2 AND provider_id = ?3 AND work_until = 0 AND ${userIdleSince("?2")}`;
     const [, cleared] = await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO sandbox_deletions (provider_id, user_id, reaped_at, next_attempt_at)
@@ -849,7 +849,7 @@ async function handleAdmin(req: Request, env: Env, pathname: string): Promise<Re
   if (pathname === "/admin/api/active-assignments") {
     const rows = await env.DB.prepare(`SELECT s.provider_id FROM sandbox_assignments s
       JOIN active_users u ON u.id=s.user_id WHERE s.provider_id IS NOT NULL
-      AND s.work_until <= unixepoch()
+      AND s.work_until = 0
       AND NOT EXISTS (SELECT 1 FROM voice_calls c WHERE c.user_id=s.user_id
         AND c.ended_at IS NULL AND c.started_at >= unixepoch() - ${CALL_IN_PROGRESS_SECONDS})
       AND NOT EXISTS (SELECT 1 FROM sandbox_deletions d WHERE d.provider_id=s.provider_id)`)
@@ -1447,6 +1447,7 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
     });
     return new Response("sideband attach failed", { status: 500 });
   }
+  await clearLiveHangup(env, liveSessionId);
   await audit(env, "voice.live.accepted", caller.phone_number, context.callSid, { live_session_id: liveSessionId });
   return new Response(null, { status: 204 });
 }
@@ -1460,11 +1461,18 @@ async function queueLiveHangup(env: Env, id: string): Promise<void> {
   await attemptLiveHangup(env, id);
 }
 
+async function clearLiveHangup(env: Env, id: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM pending_live_hangups WHERE session_id=?").bind(id).run();
+}
+
 async function attemptLiveHangup(env: Env, id: string): Promise<void> {
-  await env.DB.prepare("UPDATE pending_live_hangups SET retry_at=unixepoch()+60 WHERE session_id=?").bind(id).run();
+  // A redelivery can recover between cron listing the row and claiming it.
+  const claim = await env.DB.prepare(`UPDATE pending_live_hangups SET retry_at=unixepoch()+60
+    WHERE session_id=? AND retry_at<=unixepoch() RETURNING session_id`).bind(id).all();
+  if (!claim.results.length) return;
   const result = await decideLiveCall(env, id, "hangup").catch(() => null);
   if (result && (result.ok || result.status === 404 || result.status === 410))
-    await env.DB.prepare("DELETE FROM pending_live_hangups WHERE session_id=?").bind(id).run();
+    await clearLiveHangup(env, id);
 }
 
 async function retryLiveHangups(env: Env): Promise<void> {

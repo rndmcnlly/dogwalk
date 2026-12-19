@@ -43,8 +43,8 @@ const disconnected = new Set();
 const worker = readFileSync("src/index.ts","utf8");
 const cleanup = worker.slice(worker.indexOf("async function queueLiveHangup("), worker.indexOf("async function decideLiveCall("));
 const responses = [503, null, 404, 204];
-const {queueLiveHangup, retryLiveHangups} = vm.runInNewContext(
-  stripTypeScriptTypes(`${cleanup}\n({queueLiveHangup, retryLiveHangups})`), {
+const {queueLiveHangup, retryLiveHangups, clearLiveHangup, attemptLiveHangup} = vm.runInNewContext(
+  stripTypeScriptTypes(`${cleanup}\n({queueLiveHangup, retryLiveHangups, clearLiveHangup, attemptLiveHangup})`), {
     async decideLiveCall(_, id, action) {
       assert.equal(action,"hangup");
       const status = responses.shift();
@@ -63,6 +63,12 @@ for (const remaining of [1,0]) {
 await queueLiveHangup(env,"attach-failed");
 assert.equal(pendingHangups(),0);
 assert.equal(responses.length,0);
+responses.push(503,204);
+await queueLiveHangup(env,"recovered");
+db.exec("UPDATE pending_live_hangups SET retry_at=0");
+await clearLiveHangup(env,"recovered");
+await attemptLiveHangup(env,"recovered");
+assert.deepEqual(responses,[204]);
 const phone = i => `+1202555010${i}`;
 const readback = `Voice: ${vouchQuestion("vouch_for_number",phone(2))}`;
 assert(confirmsVouch([readback, "Caller: Yes."], phone(2), "vouch_for_number"));

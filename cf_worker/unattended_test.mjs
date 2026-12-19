@@ -128,12 +128,20 @@ test("a waiting turn cannot starve a second runnable turn or silently grant perm
   assert.equal(h.calls.idle,13);
   assert(h.session.permissions.has("permission"));
   assert(h.session.connected && h.alarm());
-  h.session.permissions.clear();
+  h.session.syncPermissions=async()=>h.session.permissions.clear();
   await h.advance(6);
   assert(h.calls.idle>13);
+  const before=h.calls.idle;
   h.session.liveAttached=true;
   await h.advance(10);
-  assert(h.calls.idle>13);
+  assert(h.calls.idle>before);
+  const waiting=setup();
+  waiting.session.permissions.set("p",{sessionId:"a"});
+  await waiting.advance(6);
+  assert.equal(waiting.calls.idle,0);
+  waiting.session.liveAttached=true;
+  await waiting.advance(6);
+  assert(waiting.calls.idle>0 && waiting.session.permissions.has("p"));
 });
 
 test("a turn first seen during catch-up keeps the machine awake",async()=>{
@@ -171,8 +179,11 @@ test("live calls without work stay up; stale work and provider pauses do not tri
   const lost=setup();
   lost.session.agentFetch=async()=>({data:null});
   await lost.advance(65);
-  assert.equal(lost.alarm(),0);
+  assert(lost.alarm());
   assert.equal(lost.calls.idle,0);
+  lost.session.agentFetch=async()=>({data:lost.session.active});
+  await lost.advance(21);
+  assert(lost.calls.idle>0);
   const paused=setup();
   paused.session.providerState="paused";
   paused.session.connected=false;

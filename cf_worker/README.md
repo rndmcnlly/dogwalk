@@ -136,16 +136,18 @@ the exact assignment, running provider state and OpenCode `/api/session/active`.
 After a disconnect or object restart, reconnect and reconcile from the Agent before
 renewing. Never automatically submit another prompt, answer a Permission Request,
 or start a paused machine. One runnable Managed Session suffices. If all remaining
-turns await permission, keep listening for another client's answer, but hold
-preview polling for a full idle interval and allow pause; a call resumes the
-same VM and rereads pending requests. Unmanaged background scripts have no guarantee.
-After ten minutes without verification, stop retrying until another call. Provider
+turns await permission, omit explicit idle resets and check again within five
+minutes in case another client's answer was missed. Preview checks may themselves
+keep the VM awake. A call resumes a paused VM and rereads pending requests.
+Unmanaged background scripts have no guarantee. After ten minutes without
+verification, slow down retries, eventually to twenty-minute intervals. Provider
 failures, alarm delays, exhausted credit and quota limits can still interrupt work.
 
-D1 `sandbox_assignments.work_until` protects work for twenty minutes from admission
-or the last renewal. Maintenance skips protected assignments and live calls. The
-daily reap checks protection again in the atomic detach. Suspension lets the
-protection expire; successful completion clears it when the last turn ends.
+D1 `sandbox_assignments.work_until` marks the twenty-minute freshness window
+from admission or the last renewal. Expired means unverified. Only zero permits
+maintenance or inactivity reaping, even after a prolonged outage. The daily reap
+checks again in the atomic detach. Completion clears the marker when the last
+turn ends. A paused or unreachable Sandbox may need a call to reconcile it.
 The operator still needs a maintenance freeze for a race-free cutover.
 Run `node --test cf_worker/unattended_test.mjs` and
 `node --experimental-strip-types cf_worker/daytona_test.ts` for accelerated

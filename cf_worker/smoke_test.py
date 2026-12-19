@@ -746,6 +746,7 @@ DAY = 86400
 # race rewrites.
 REAP_USERS = {
     "working": ("+15555550119", "mock-reap-working", [(45, 45, True)]),
+    "unknown": ("+15555550118", "mock-reap-unknown", [(45, 45, True)]),
     "idle": ("+15555550105", None, [(40, 40, True)]),
     "gone": ("+15555550106", "mock-reap-gone", []),
     "recent": ("+15555550107", "mock-reap-recent", [(45, 45, True), (2, 2, True)]),
@@ -797,6 +798,7 @@ def seed_reap_fixture() -> dict[str, int]:
                 f"unixepoch() - {int(started * DAY)}, unixepoch() - {int(started * DAY)}, {end}, "
                 f"{user_sql(name) if linked else 'NULL'})")
     statements.append("UPDATE sandbox_assignments SET work_until=unixepoch()+1200 WHERE provider_id='mock-reap-working'")
+    statements.append("UPDATE sandbox_assignments SET work_until=unixepoch()-3600 WHERE provider_id='mock-reap-unknown'")
     for name, (phone, provider) in REAPED_USERS.items():
         statements += [reap_user(name, phone), *reaped_assignment(name, provider)]
     d1_local(";\n".join(statements))
@@ -879,11 +881,12 @@ def reap_delete_checks(base_url: str, token: str, users: dict[str, int]) -> None
     for name in ("idle", "gone"):
         require(after[users[name]]["provider_id"] is None and after[users[name]]["state"] == "reaped",
                 f"{name} assignment not cleared: {after[users[name]]}")
-    for name in ("recent", "live", "linking", "diag", "working"):
+    for name in ("recent", "live", "linking", "diag", "working", "unknown"):
         require(after[users[name]] == before[users[name]], f"{name} Sandbox was touched: {after[users[name]]}")
     headers = {"authorization": "Basic " + base64.b64encode(f"adam:{LOCAL_ADMIN_PASSWORD}".encode()).decode()}
     status, body = get(base_url, "/admin/api/active-assignments", headers)
     require(status == 200 and "mock-reap-working" not in json.loads(body)
+            and "mock-reap-unknown" not in json.loads(body)
             and "mock-reap-recent" in json.loads(body), "maintenance included unattended work")
     for provider in (idle_provider, "mock-reap-gone", "mock-reap-pending"):
         require(deletions[provider]["deleted_at"] is not None, f"deletion not recorded as done: {deletions[provider]}")
