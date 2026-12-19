@@ -11,6 +11,23 @@ from orchestrator_spike import ManagedSession, SessionManager
 
 
 class PermissionRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_unknown_request_answered_during_catch_up(self):
+        manager = SessionManager(".", asyncio.Queue())
+        s = ManagedSession("Maple", "remote")
+        manager.sessions[s.alias] = manager.by_id[s.session_id] = s
+
+        async def request(method, path):
+            if path.endswith("/permission"):
+                manager._on_permission_replied({"requestID": "missed"})
+                return {"data": [{"id": "missed", "sessionID": "remote"}]}
+            return {"data": {}}
+
+        manager.agent.request = request
+        await manager.catch_up()
+        self.assertFalse(manager.permission_reads)
+        self.assertFalse(s.permissions)
+        self.assertTrue(manager.events.empty())
+
     async def test_reply_and_later_withdrawal_during_retry(self):
         manager = SessionManager(".", asyncio.Queue())
         s = ManagedSession("Maple", "remote")

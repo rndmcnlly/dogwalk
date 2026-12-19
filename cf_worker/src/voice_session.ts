@@ -1103,7 +1103,7 @@ export class VoiceSession {
       // A co-present client may have answered while a permission event was lost.
       for (const s of this.runningTurns()) {
         if (this.permissionRetries.has(s)) await this.retryPermissions(s);
-        else if ([...this.permissions.values()].some(p => p.sessionId === s.id)) await this.syncPermissions(s);
+        else if ([...this.permissions.values()].some(p => p.sessionId === s.id)) await this.queuePermissionSync(s);
       }
       if (!this.liveAttached && !this.runningTurns().some(s => active[s.agentSessionId])) return;
       if (!this.liveAttached && blocked()) {
@@ -4726,15 +4726,19 @@ export class VoiceSession {
   }
 
   private async retryPermissions(session: ManagedSession): Promise<void> {
+    if (this.permissionRetries.has(session)) await this.queuePermissionSync(session).catch(() => undefined);
+  }
+
+  // For callers outside the event chain. Catch-up and attachment already own
+  // the chain and call syncPermissions directly to avoid waiting on themselves.
+  private async queuePermissionSync(session: ManagedSession): Promise<void> {
     const withdrawn = this.permissionRetries.get(session);
-    if (!withdrawn) return;
-    // Serialize the read with replies. A later reply queued during the read
-    // removes the request again. Never recreate an option on a failed lookup.
     const reconcile = this.agentEventChain.then(async () => {
-      if (this.permissionRetries.get(session) === withdrawn) await this.syncPermissions(session);
+      if (this.sessions.get(session.id) === session && this.permissionRetries.get(session) === withdrawn)
+        await this.syncPermissions(session);
     });
     this.agentEventChain = reconcile.catch(() => undefined);
-    await this.agentEventChain;
+    await reconcile;
   }
 
   // A bare interrupt leaves steering parked in the inbox for the session's next execution, so

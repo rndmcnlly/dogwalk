@@ -268,7 +268,7 @@ def orchestrator_lines(items: list) -> list[str]:
             elif name == "begin_prompt_turn":
                 out.append(f"  prompt {args.get('alias')}: {args.get('prompt', '')}")
             elif name == "steer_prompt_turn":
-                out.append(f"  steer  {args.get('alias')} ({args.get('when')}): {args.get('guidance', '')}")
+                out.append(f"  steer  {args.get('alias')} ({args.get('when', 'now')}): {args.get('guidance', '')}")
             else:
                 out.append(f"  tool  {name} {json.dumps(args) if args else ''}")
         elif item.get("type") == "function_call_output" and failed(loads(item.get("output"))):

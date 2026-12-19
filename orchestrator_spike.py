@@ -177,6 +177,7 @@ class SessionManager:
         self.by_id: dict[str, ManagedSession] = {}
         self.agent = AgentConnection(self._on_event, self.catch_up)
         self.permission_ids = itertools.count(1)
+        self.permission_reads: list[set[str]] = []
         # Steering of ours not yet read: {session_id, when, guidance, inbox_id}; inbox_id is None until
         # the admission answers or its inbox.enqueued arrives (matched by text), whichever is first.
         self.steers: list[dict] = []
@@ -388,7 +389,12 @@ class SessionManager:
                     self.events.put_nowait({"kind": "turn_started_elsewhere", "alias": s.alias})
                 checking, presented = s.checking.copy(), s.permissions.copy()
                 known = {p["request_id"] for p in [*checking.values(), *presented.values(), *s.interrupting.values()]}
-                pending = (await self.agent.request("GET", f"{self._path(s)}/permission"))["data"]
+                # Even a request we never saw can be answered during this GET.
+                self.permission_reads.append(known)
+                try:
+                    pending = (await self.agent.request("GET", f"{self._path(s)}/permission"))["data"]
+                finally:
+                    self.permission_reads = [read for read in self.permission_reads if read is not known]
                 held = {p.get("id") for p in pending}
                 self._apply_permission_list(s, checking, held)
                 for pid, p in presented.items():
@@ -573,6 +579,8 @@ class SessionManager:
                                 "permission_id": pid, "title": title, "options": options})
 
     def _on_permission_replied(self, data: dict) -> None:
+        for read in self.permission_reads:
+            read.add(data["requestID"])
         # One Dogwalk sent was forgotten before sending, so a request still held was answered elsewhere.
         for session in self.sessions.values():
             for pid, p in list(session.interrupting.items()):

@@ -92,3 +92,16 @@ test("unattended permission read cannot clear a later withdrawal; catch-up repor
   assert.equal(voice.permissionRetries.size,0);
   assert.match(voice.notifications[0],/permission_no_longer_pending.*run tests/);
 });
+
+test("unattended listing runs before the replies received while it waits", async () => {
+  const {voice,session} = fixture();
+  voice.agentFetch = async () => {
+    voice.agentEventChain = voice.agentEventChain.then(() => voice.permissionResolvedElsewhere({requestID:"new"}));
+    return {data:[{id:"new",sessionID:"remote"}]};
+  };
+  voice.noteSinceGreeting = async () => {};
+  await voice.queuePermissionSync(session);
+  await voice.agentEventChain;
+  assert.equal(voice.permissions.size,0);
+  assert.match(voice.notifications.at(-1),/permission_resolved/);
+});
