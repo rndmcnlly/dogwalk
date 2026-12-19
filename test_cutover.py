@@ -31,9 +31,25 @@ class Cutover(unittest.TestCase):
             c.receipts(self.client, self.plan)
         for sandbox in self.sandboxes:
             sandbox.delete.assert_called_once_with(timeout=120)
-            sandbox.state = "deleted"
+            sandbox.state, sandbox.raw_state = "destroyed", "deleted"
+        with self.assertRaises(RuntimeError):
+            c.receipts(self.client, self.plan)
         self.page.items, self.page.total = [], 0
         self.assertEqual(len(c.receipts(self.client, self.plan)), 2)
+
+    def test_receipts_require_matching_tombstones_without_deleting_again(self):
+        self.page.items, self.page.total = [], 0
+        for sandbox in self.sandboxes:
+            sandbox.state, sandbox.raw_state = "destroyed", "deleted"
+        first = self.sandboxes[0]
+        for state, raw in [("deleted", "deleted"), ("destroyed", "deleting"), ("destroying", "deleted")]:
+            with self.subTest(state=state, raw=raw), patch.multiple(first, state=state, raw_state=raw):
+                with self.assertRaisesRegex(RuntimeError, "Deletion not confirmed"):
+                    c.receipts(self.client, self.plan)
+        with patch.dict(first.labels, {"dogwalk.dev/identity": "unrelated"}), self.assertRaises(RuntimeError):
+            c.receipts(self.client, self.plan)
+        for sandbox in self.sandboxes:
+            sandbox.delete.assert_not_called()
 
     def test_refuse_partial_or_changed_ownership(self):
         for rows in (self.rows[1:], self.rows + [dict(user_id=3, identity_hash=None, provider_id=None)]):
