@@ -15,7 +15,9 @@ function fixture() {
   const voice = Object.assign(Object.create(VoiceSession.prototype), {
     liveSessionId:"A", liveAttached:true, callerTurn:1, heard:[], activeIdentity:async () => true,
     requireAgent() {}, record: async () => {}, sessions:new Map([[session.id,session]]),
-    permissions:new Map(), agentEventChain:Promise.resolve(), thoughts:new Map(), activity:new WeakMap(),
+    permissions:new Map(), permissionRetries:new Map(), preparingPrompt:new WeakSet(), executionStarts:new Map(),
+    agentEventChain:Promise.resolve(), thoughts:new Map(), activity:new WeakMap(), timing() {},
+    notifications:[], async orchestratorEvent(text) { this.notifications.push(text); },
     endedExecutions:new Set(), notifyOnly:new WeakMap(), sent:[],
     async agentFetch(method,path) { this.sent.push([method,path]); return {}; },
   });
@@ -44,4 +46,35 @@ test("lost interrupt response restores only permissions still held by the Agent"
   voice.agentFetch = async () => ({data:[{id:"waiting"}]});
   await voice.reconcileWithdrawn(session,withdrawn);
   assert.deepEqual([...voice.permissions.values()],[withdrawn[1]]);
+  assert.match(voice.notifications[0],/permission_no_longer_pending/);
+});
+
+test("a client starting work during persistence keeps its own observed turn", async () => {
+  const {voice,session} = fixture();
+  voice.persistSessions = async () => {
+    voice.persistSessions = async () => {};
+    voice.callerTurn++;
+    await voice.handleAgentEvent({type:"session.execution.started",data:{sessionID:"remote"}},123,"socket");
+  };
+  const result = await voice.executeOrchestratorToolInner({
+    name:"begin_prompt_turn", arguments:JSON.stringify({alias:"Maple",prompt:"Old request"}),
+  },1);
+  assert.match(result.error,/superseded/);
+  assert.deepEqual(voice.sent,[]);
+  assert.equal(session.turnState,"in_progress");
+  assert.equal(session.turnStartedAt,123);
+  assert.match(voice.notifications[0],/turn_started_elsewhere/);
+});
+
+test("a failed list keeps permission recovery pending until a verified retry", async () => {
+  const {voice,session} = fixture();
+  const p = {sessionId:session.id,requestId:"waiting"};
+  voice.agentFetch = async () => { throw new Error("offline"); };
+  await voice.reconcileWithdrawn(session,[p]);
+  assert.equal(voice.permissions.size,0);
+  assert.equal(voice.permissionRetries.size,1);
+  voice.agentFetch = async () => ({data:[{id:"waiting"}]});
+  await voice.retryPermissions(session);
+  assert.equal(voice.permissions.get("waiting"),p);
+  assert.equal(voice.permissionRetries.size,0);
 });

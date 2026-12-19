@@ -154,6 +154,7 @@ class ManagedSession:
     state: str = "ready"                 # creating | ready | closing | closed | unavailable
     turns: list[PromptTurn] = field(default_factory=list)
     permissions: dict[str, dict] = field(default_factory=dict)  # local id -> {request_id, title, options}
+    checking: dict[str, dict] = field(default_factory=dict)  # withdrawn, awaiting a verified list
     tools: dict[str, str] = field(default_factory=dict)         # tool call id -> name
     undelivered: dict[str, str] = field(default_factory=dict)  # inbox id -> text, from every client's inbox events
     executions: int = 0                  # executions started, or found running on catch-up: a turn-end check's fence
@@ -250,6 +251,9 @@ class SessionManager:
                 if result.get("interrupted") is False:
                     await self._reconcile_withdrawn(session, withdrawn)
                     delivery = "Nothing was under way to interrupt. Guidance admitted; do not resend."
+                else:
+                    for pid in withdrawn:
+                        session.checking.pop(pid, None)
             except Exception:   # the steer was admitted, so it must not be sent again
                 await self._reconcile_withdrawn(session, withdrawn)
                 delivery = "the interrupt failed, so the Agent reads this when the step under way ends instead; do not send it again"
@@ -258,6 +262,7 @@ class SessionManager:
 
     async def inspect_managed_session(self, alias: str) -> dict:
         s = self._get(alias)
+        await self._reconcile_withdrawn(s, s.checking)
         t = s.current
         return {"alias": alias, "state": s.state,
                 "current_turn": None if not t else {
@@ -289,7 +294,12 @@ class SessionManager:
                     raise
         withdrawn = self._withdraw_permissions(s)
         try:
-            await self.agent.request("POST", f"{self._path(s)}/interrupt")
+            result = await self.agent.request("POST", f"{self._path(s)}/interrupt")
+            if result.get("interrupted") is False:
+                await self._reconcile_withdrawn(s, withdrawn)
+            else:
+                for pid in withdrawn:
+                    s.checking.pop(pid, None)
         except Exception:   # not interrupted: its Permission Requests are still pending
             await self._reconcile_withdrawn(s, withdrawn)
             raise
@@ -302,13 +312,18 @@ class SessionManager:
             listed = await self.agent.request("GET", f"{self._path(session)}/permission")
             pending = {item["id"] for item in listed["data"]}
         except Exception:
-            return  # reconnect will reconcile; avoid presenting stale options
-        for pid, item in withdrawn.items():
+            return  # inspect or resolve retries without exposing stale options
+        for pid, item in list(withdrawn.items()):
+            if session.checking.pop(pid, None) is not item:
+                continue  # reply received while the read was in flight
             if item["request_id"] in pending and not any(p["request_id"] == item["request_id"] for p in session.permissions.values()):
                 session.permissions[pid] = item
 
     async def resolve_permission(self, alias: str, permission_id: str, option_id: str) -> dict:
         s = self._get(alias)
+        await self._reconcile_withdrawn(s, s.checking)
+        if permission_id in s.checking:
+            return {"error": "Permission status unavailable; no decision sent"}
         p = s.permissions.get(permission_id)
         if not p:
             return {"error": "Unknown permission_id"}
@@ -340,6 +355,7 @@ class SessionManager:
                         raise
                     s.state = "unavailable"
                     s.permissions.clear()
+                    s.checking.clear()
                     continue
                 running = bool(active.get(s.session_id))
                 if running:   # an execution whose start may have been missed: a turn-end check in flight is stale
@@ -355,6 +371,10 @@ class SessionManager:
                     self.events.put_nowait({"kind": "turn_started_elsewhere", "alias": s.alias})
                 pending = (await self.agent.request("GET", f"{self._path(s)}/permission")).get("data") or []
                 held = {p.get("id") for p in pending}
+                for pid, item in list(s.checking.items()):
+                    if item["request_id"] in held:
+                        s.permissions[pid] = item
+                    del s.checking[pid]
                 for pid, p in list(s.permissions.items()):   # answered while away, here or elsewhere
                     if p["request_id"] not in held:
                         del s.permissions[pid]
@@ -392,6 +412,7 @@ class SessionManager:
         # Forgotten before an interrupt that ends them, so the permission.replied it causes is not
         # taken for another client's answer; the caller restores them if the interrupt fails.
         withdrawn = dict(session.permissions)
+        session.checking.update(withdrawn)
         session.permissions.clear()
         return withdrawn
 
@@ -537,6 +558,9 @@ class SessionManager:
     def _on_permission_replied(self, data: dict) -> None:
         # One Dogwalk sent was forgotten before sending, so a request still held was answered elsewhere.
         for session in self.sessions.values():
+            for pid, p in list(session.checking.items()):
+                if p["request_id"] == data.get("requestID"):
+                    del session.checking[pid]
             for pid, p in list(session.permissions.items()):
                 if p["request_id"] == data.get("requestID"):
                     del session.permissions[pid]

@@ -867,6 +867,8 @@ export class VoiceSession {
   // unused until playtests show whether the production model's thoughts are worth narrating.
   private thoughts = new Map<string, { chunks: number; chars: number; tail: string }>();
   private permissions = new Map<string, PendingPermission>();
+  private permissionRetries = new Map<ManagedSession, PendingPermission[]>();
+  private preparingPrompt = new WeakSet<ManagedSession>();
   private activity = new WeakMap<ManagedSession, CurrentActivity>();
   private notifyOnly = new WeakMap<ManagedSession, string>();
   private liveAttached = false;
@@ -1026,6 +1028,9 @@ export class VoiceSession {
     if (this.forgotten || this.forgetting) return;
     try {
       await this.maintainSandbox().catch(() => console.warn("Sandbox keepalive check failed"));
+      if (this.liveAttached && this.agentConnected() && !this.revoked) {
+        for (const session of this.permissionRetries.keys()) await this.retryPermissions(session);
+      }
       await this.pairedBrowsers();
       await this.endExpiredTakeovers();
       await this.flushAccessRevocations();
@@ -1097,7 +1102,8 @@ export class VoiceSession {
       }
       // A co-present client may have answered while a permission event was lost.
       for (const s of this.runningTurns()) {
-        if ([...this.permissions.values()].some(p => p.sessionId === s.id)) await this.syncPermissions(s);
+        if (this.permissionRetries.has(s)) await this.retryPermissions(s);
+        else if ([...this.permissions.values()].some(p => p.sessionId === s.id)) await this.syncPermissions(s);
       }
       if (!this.liveAttached && !this.runningTurns().some(s => active[s.agentSessionId])) return;
       if (!this.liveAttached && blocked()) {
@@ -1726,12 +1732,14 @@ export class VoiceSession {
   // answered meanwhile, here or by another client, are forgotten.
   private async syncPermissions(session: ManagedSession): Promise<void> {
     const listed = await this.agentFetch("GET", `/api/session/${encodeURIComponent(session.agentSessionId)}/permission`);
-    const requests: Array<Record<string, any>> = Array.isArray(listed.data) ? listed.data : [];
+    if (!Array.isArray(listed.data)) throw new Error("Permission list unavailable");
+    const requests: Array<Record<string, any>> = listed.data;
     const pending = new Set(requests.map((item) => String(item?.id)));
     for (const [requestId, permission] of this.permissions) {
       if (permission.sessionId === session.id && !pending.has(requestId)) this.permissions.delete(requestId);
     }
     for (const request of requests) await this.receivePermission(request);
+    this.permissionRetries.delete(session);
   }
 
   private async handleLiveMessage(event: MessageEvent, receivedMs = Date.now()): Promise<void> {
@@ -4076,24 +4084,38 @@ export class VoiceSession {
     // In progress before the prompt is sent, so the execution it starts is not taken for
     // another client's (observeTurn).
     const turnTrace = this.startTurn(session, prompt);
+    // Until the first fetch, any observed execution belongs to another client.
+    this.preparingPrompt.add(session);
+    const checkDispatch = () => {
+      checkRequest();
+      if (session.turnTrace !== turnTrace || session.turnState !== "in_progress")
+        throw new AgentRequestError(409, null, "Session changed before prompt dispatch. Check current activity.");
+    };
     const startedMs = session.turnStartedAt!;
     try {
       await this.persistSessions();
-      checkRequest();
+      checkDispatch();
     } catch (error) {
+      this.preparingPrompt.delete(session);
       await this.failUndelivered(session, turnTrace, startedMs, error);
       throw error;
     }
     // Beginning a Prompt Turn follows that session, until the caller says otherwise or sends
     // another (DOMAIN.md, Followed Session).
-    const previous = this.followSession(session);
-    this.follow!.narrationOpen = true;
+    let previous: string | null = null;
     // The Orchestrator writes the full engineering brief; it goes to the Agent unwrapped.
     let ambiguous = false;
     try {
       await this.agentFetch("POST", `/api/session/${encodeURIComponent(session.agentSessionId)}/prompt`, { text: prompt },
-        { parent: turnTrace, beforeSend: checkRequest });
+        { parent: turnTrace, beforeSend: () => {
+          checkDispatch();
+          if (this.preparingPrompt.delete(session)) {
+            previous = this.followSession(session);
+            this.follow!.narrationOpen = true;
+          }
+        } });
     } catch (error) {
+      this.preparingPrompt.delete(session);
       // An answer refusing the prompt (AgentRequestError) proves it was not admitted. A timeout or
       // lost connection does not: if the session is running now, the prompt was admitted and
       // the turn goes on; if it is not, or that cannot be checked, it fails as not delivered.
@@ -4117,6 +4139,7 @@ export class VoiceSession {
   // A prompt that was never admitted, or may not have been: the tool's error says so, and no
   // turn event follows.
   private async failUndelivered(session: ManagedSession, turnTrace: TraceContext, startedMs: number, error: unknown): Promise<void> {
+    if (session.turnTrace !== turnTrace || session.turnState !== "in_progress") return;
     session.turnState = "failed";
     session.outcome = "failed";
     session.turnEndedAt = Date.now();
@@ -4668,6 +4691,7 @@ export class VoiceSession {
   }
 
   private forgetPermissions(session: ManagedSession): void {
+    this.permissionRetries.delete(session);
     this.withdrawPermissions(session);
   }
 
@@ -4681,14 +4705,33 @@ export class VoiceSession {
   }
 
   private async reconcileWithdrawn(session: ManagedSession, withdrawn: PendingPermission[]): Promise<void> {
-    if (!withdrawn.length) return;
+    if (!withdrawn.length || this.sessions.get(session.id) !== session) return;
+    this.permissionRetries.set(session, [...(this.permissionRetries.get(session) ?? []), ...withdrawn]);
+    await this.retryPermissions(session);
+  }
+
+  private async retryPermissions(session: ManagedSession): Promise<void> {
+    const withdrawn = this.permissionRetries.get(session);
+    if (!withdrawn) return;
     // Serialize the read with replies. A later reply queued during the read
     // removes the request again. Never recreate an option on a failed lookup.
     const reconcile = this.agentEventChain.then(async () => {
       const listed = await this.agentFetch("GET", `/api/session/${encodeURIComponent(session.agentSessionId)}/permission`);
-      if (this.sessions.get(session.id) !== session || !Array.isArray(listed.data)) return;
+      if (this.sessions.get(session.id) !== session || this.permissionRetries.get(session) !== withdrawn ||
+          !Array.isArray(listed.data)) return;
       const pending = new Set(listed.data.map((item: any) => item.id));
-      for (const p of withdrawn) if (pending.has(p.requestId)) this.permissions.set(p.requestId, p);
+      this.permissionRetries.delete(session);
+      for (const p of withdrawn) {
+        if (pending.has(p.requestId)) this.permissions.set(p.requestId, p);
+        else {
+          // A lost interrupt response cannot distinguish our rejection from
+          // another client's answer. Report only the confirmed absence.
+          this.permissions.delete(p.requestId);
+          await this.orchestratorEvent(`[harness event] permission_no_longer_pending: ${JSON.stringify({
+            alias: session.alias, title: p.title,
+          })}`, false);
+        }
+      }
     });
     this.agentEventChain = reconcile.catch(() => undefined);
     await this.agentEventChain;
@@ -4715,8 +4758,9 @@ export class VoiceSession {
     await this.withdrawSteers(session);
     const withdrawn = this.withdrawPermissions(session);
     try {
-      await this.agentFetch("POST", `/api/session/${encodeURIComponent(session.agentSessionId)}/interrupt`, undefined,
+      const response = await this.agentFetch("POST", `/api/session/${encodeURIComponent(session.agentSessionId)}/interrupt`, undefined,
         { parent: session.turnTrace ?? null });
+      if (response.interrupted === false) await this.reconcileWithdrawn(session, withdrawn);
     } catch (error) {
       await this.reconcileWithdrawn(session, withdrawn);
       throw error;
@@ -4750,6 +4794,8 @@ export class VoiceSession {
 
   private async resolvePermission(alias: string, optionId: string): Promise<Record<string, unknown>> {
     const session = this.sessionByAlias(alias);
+    await this.retryPermissions(session);
+    if (this.permissionRetries.has(session)) throw new Error("Permission status unavailable; no decision sent.");
     const matches = Array.from(this.permissions.values()).filter(
       (item) => item.sessionId === session.id && item.options.some((option) => option.optionId === optionId),
     );
@@ -4804,6 +4850,7 @@ export class VoiceSession {
       case "session.execution.started": {
         this.executionStarts.set(session.id, (this.executionStarts.get(session.id) ?? 0) + 1);
         this.endedExecutions.delete(session.id);
+        if (this.preparingPrompt.delete(session)) return this.observeTurn(session, false, receivedMs);
         // A Redirect's resume, steering read on, or our own prompt: the same turn.
         if (inProgress) {
           activity.begin(receivedMs);
@@ -5370,6 +5417,7 @@ export class VoiceSession {
     this.steers = [];
     this.contextLimit = null;
     this.permissions.clear();
+    this.permissionRetries.clear();
     this.sessions.clear();
     this.follow = null;
     this.orchestratorQueue = [];
