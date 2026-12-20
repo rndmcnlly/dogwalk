@@ -23,7 +23,8 @@ export async function runWalker(
       const [op, args] = JSON.parse(request);
       if (typeof op !== "string" || !Array.isArray(args)) throw new Error("Invalid Walker call.");
       const response = JSON.stringify({ value: await invoke(op, args) });
-      if (response.length > 131_072) throw new Error("Walker operation result too large.");
+      // Four maximal serialized create requests plus UUIDs, timestamps and revisions.
+      if (response.length > 4 * (32_768 + 1024)) throw new Error("Walker operation result too large.");
       return response;
     });
     const deadline = new Promise<never>((_, reject) => {

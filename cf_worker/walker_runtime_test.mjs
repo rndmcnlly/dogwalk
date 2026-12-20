@@ -14,6 +14,11 @@ const client = await build({
         const result = await runWalker(await req.text(), ASSISTANT_TYPES + "\\ndeclare function add(x: number): number;",
           ASSISTANT_PRELUDE + "\\nfunction add(x) { return __call('add', x); }", async (op, [x]) => {
             calls++;
+            if (op === "notes.search") return Array.from({length: 4}, () => ({
+              id: crypto.randomUUID(), title: "t", revision: 1,
+              created: new Date().toISOString(), updated: new Date().toISOString(),
+              text: '"'.repeat(15820) + String.fromCharCode(1).repeat(180)
+            }));
             if (op === "sessions.list") return [{alias: "fern"}];
             if (op === "sandbox.connect") return;
             if (op === "sandbox.get") return {alias:x};
@@ -40,6 +45,8 @@ async function run(body, expectedCalls = 0) {
   return result;
 }
 try {
+  assert.deepEqual(await run("return notebook.search().map(n => n.text.length)", 1),
+    { ok: true, value: [16000,16000,16000,16000] });
   assert.deepEqual(await run(`
     const first = sessions.list()[0];
     if (!first) return null;

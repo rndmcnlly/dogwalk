@@ -4594,6 +4594,9 @@ export class VoiceSession {
         return contents;
       }
       checkRequest();
+      // The only other personal-file writer reserves capacity before the beep.
+      // Check at commit, including for imports started before the recording.
+      if (this.startingRecording || this.recording) throw Error("Finish the recording before importing a file.");
       return this.personalFiles().save(name, bytes);
     } finally {
       await execute(box, `rm -f -- ${stage}`, 10).catch(() => undefined);
@@ -4719,17 +4722,24 @@ export class VoiceSession {
   // Voice recordings follow voicemail conventions: pound saves, star discards; a length
   // limit and a long silence also end them. The Voice Frontend is muted meanwhile (it hears
   // silence) while GPT-Live keeps reflecting the caller's audio to the sideband.
+  private startingRecording = false;
+
   private async startRecording(maxSecondsInput: number): Promise<Record<string, unknown>> {
-    if (this.recording) throw new Error("a recording is already in progress");
+    if (this.startingRecording || this.recording) throw new Error("a recording is already in progress");
     if (!this.liveAttached) throw new Error("no call is active");
     const maxSeconds = Math.min(600, Math.max(5, Number.isFinite(maxSecondsInput) ? maxSecondsInput : 300));
     this.personalFiles().checkCapacity(44 + Math.ceil(maxSeconds * 48_000));
+    this.startingRecording = true;
+    const live = this.liveSessionId;
     this.clipPending = true;
     try {
       await this.awaitLull();
       // The beep is the voicemail convention: speak after it.
       await this.playFixture(RECORDING_BEEP, "recording_started");
+      if (!this.liveAttached || this.liveSessionId !== live || this.cleaningUpVoice || this.revoked)
+        throw Error("Call ended before recording");
     } finally {
+      this.startingRecording = false;
       this.clipPending = false;
     }
     // A playtest recorded pure digital silence with input muted, so by default the Voice
@@ -4774,8 +4784,8 @@ export class VoiceSession {
     try {
       const name = `recording-${new Date().toISOString().replace(/[:.]/g, "-")}.wav`;
       const wav = pcmToWav(recording.chunks);
-      recording.chunks.length = 0;
       const { path } = this.personalFiles().save(name, wav, true);
+      recording.chunks.length = 0;
       await this.record("voice.recording.saved", { seconds, ended_by: endedBy, muted: recording.muted, levels });
       // A recording cut short by the call ending is news for the next opening.
       if (endedBy === "call ended") await this.noteSinceGreeting("your voice note was saved", true);
