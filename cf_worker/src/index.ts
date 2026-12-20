@@ -28,7 +28,7 @@ import {
 
 import { FRONTEND_INSTRUCTIONS, VOICE, VoiceSession as VoiceSessionBase } from "./voice_session";
 
-import { CALL_LIMIT_SECONDS, callSpend, spendSummary } from "./spend";
+import { CALL_LIMIT_SECONDS, GATHER_TIMEOUT_SECONDS, canOfferRecovery, callSpend, spendSummary } from "./spend";
 
 // Inject hosting here so the call implementation need not import the Worker entry point.
 export class VoiceSession extends VoiceSessionBase {
@@ -137,7 +137,7 @@ const DialSip = (uri: string, seconds: number) =>
 const secondsLeft = (call: { started_at: number }) =>
   Math.min(CALL_LIMIT_SECONDS, call.started_at + CALL_LIMIT_SECONDS - Math.floor(Date.now() / 1000));
 const endAtLimit = () => twiml(Say("This call has reached the one-hour limit. Call back to continue. Goodbye.") + Hangup());
-const GATHER_TIMEOUT_SECONDS = 8;
+const endNearLimit = () => twiml(Say("Too little time remains before the one-hour limit for recovery. Call back to continue. Goodbye.") + Hangup());
 
 const GatherSpeech = (
   promptText: string,
@@ -1244,10 +1244,9 @@ async function handleAfterLive(req: Request, env: Env, ctx: ExecutionContext): P
   await env.DB.prepare("DELETE FROM call_handoffs WHERE call_sid = ?").bind(callSid).run();
   if (handoff?.action === "hangup") return twiml(Hangup());
   // Leave time to hear and answer the recovery prompt when the SIP leg ends.
-  if (secondsLeft(user) <= GATHER_TIMEOUT_SECONDS) return endAtLimit();
-
-  if (handoff?.action === "recovery") return recoveryMenu("Recovery options. ");
-  return recoveryMenu(await voiceRefusal(env, callSid) ?? "Voice dropped. ");
+  if (secondsLeft(user) <= 0) return endAtLimit();
+  const prefix = handoff?.action === "recovery" ? "Recovery options. " : await voiceRefusal(env, callSid) ?? "Voice dropped. ";
+  return canOfferRecovery(secondsLeft(user)) ? recoveryMenu(prefix) : endNearLimit();
 }
 
 // Why GPT-Live refused this call in the last few minutes, said plainly, or null when it did not
@@ -1294,9 +1293,10 @@ async function handleRecovery(req: Request, env: Env): Promise<Response> {
   const digit = String(form.get("Digits") ?? "");
   const user = from && callSid ? await callUser(env, callSid, from) : null;
   if (!from || !user) return twiml(Hangup());
-  if (secondsLeft(user) <= GATHER_TIMEOUT_SECONDS) return endAtLimit();
+  if (secondsLeft(user) <= 0) return endAtLimit();
   if (digit === "9") return twiml(Hangup());
   if (digit === "1" || digit === "0") return twiml(Redirect("/voice"));
+  if (!canOfferRecovery(secondsLeft(user))) return endNearLimit();
   if (digit === "3") {
     return twiml(
       GatherDtmf(
@@ -1313,7 +1313,7 @@ async function handleRecovery(req: Request, env: Env): Promise<Response> {
       await audit(env, "sandbox.restart.requested", from, callSid, {});
       return twiml(Say("Restarting.") + Pause(5) + Redirect("/voice"));
     } catch {
-      return recoveryMenu("Restart failed. ");
+      return canOfferRecovery(secondsLeft(user)) ? recoveryMenu("Restart failed. ") : endNearLimit();
     }
   }
   return recoveryMenu();
@@ -1326,7 +1326,8 @@ async function handleRecoveryConfirm(req: Request, env: Env): Promise<Response> 
   const from = normalizePhone(form.get("From"));
   const callSid = String(form.get("CallSid") ?? "");
   const user = from && callSid ? await callUser(env, callSid, from) : null;
-  if (user && secondsLeft(user) <= GATHER_TIMEOUT_SECONDS) return endAtLimit();
+  if (user && secondsLeft(user) <= 0) return endAtLimit();
+  if (user && !canOfferRecovery(secondsLeft(user))) return endNearLimit();
   if (!from || String(form.get("Digits") ?? "") !== "3" || !user) {
     return recoveryMenu("Cancelled. ");
   }
@@ -1335,7 +1336,8 @@ async function handleRecoveryConfirm(req: Request, env: Env): Promise<Response> 
     try {
       await deleteSandbox(env, assignment.provider_id);
     } catch (error) {
-      if (!(error instanceof DaytonaApiError) || error.status !== 404) return recoveryMenu("Replacement failed. ");
+      if (!(error instanceof DaytonaApiError) || error.status !== 404)
+        return canOfferRecovery(secondsLeft(user)) ? recoveryMenu("Replacement failed. ") : endNearLimit();
     }
     await env.DB.prepare(
       `UPDATE sandbox_assignments SET provider_id = NULL, state = 'missing', error = NULL, work_until = 0,

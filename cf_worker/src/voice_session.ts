@@ -1141,15 +1141,18 @@ export class VoiceSession {
     const available = () => this.canSendCallNotice() && this.callSid === callSid
       && this.liveSessionId === liveSessionId && elapsed() < CALL_LIMIT_SECONDS;
     if (!callSid || !liveSessionId || !this.callStartedAt || !available()) return;
-    const dueAt = (seconds: number) => CALL_NOTICE_MINUTES.filter(m => m * 60 <= seconds).at(-1);
-    const due = dueAt(elapsed());
-    if (!due || due <= this.lastNoticeMinute) return;
-    if (elapsed() - due * 60 < KEEPALIVE_MS / 1000 &&
-        (!this.quietMoment() || Date.now() - this.lastCommentaryAt < QUIET_MS)) return;
+    const dueAt = (seconds: number) => {
+      const minute = CALL_NOTICE_MINUTES.filter(m => m * 60 <= seconds).at(-1);
+      if (!minute || minute <= this.lastNoticeMinute) return;
+      if (seconds - minute * 60 < KEEPALIVE_MS / 1000 &&
+          (!this.quietMoment() || Date.now() - this.lastCommentaryAt < QUIET_MS)) return;
+      return minute;
+    };
+    if (!dueAt(elapsed())) return;
     const cost = await currentCallCost(this.env, callSid).catch(() => null);
     const seconds = elapsed();
     const minute = dueAt(seconds);
-    if (!available() || !minute || minute <= this.lastNoticeMinute) return;
+    if (!available() || !minute) return;
     const total = cost?.total_usd ?? null;
     const agents = cost?.agent_inference_usd ?? null;
     this.sendLive({ type: "session.commentary.append", delegation_id: null, content: callNotice(seconds, total, agents) });

@@ -135,6 +135,10 @@ const SIP_USD_PER_MINUTE = 0.004;
 const billedMinutes = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
 
 export const CALL_LIMIT_SECONDS = 60 * 60;
+export const GATHER_TIMEOUT_SECONDS = 8;
+// Twilio starts the input timeout after speech. Allow 30s for the longest
+// refusal explanation and recovery choices (roughly 50 words).
+export const canOfferRecovery = (secondsLeft: number) => secondsLeft > 30 + GATHER_TIMEOUT_SECONDS;
 export const CALL_NOTICE_MINUTES = [15, 30, 45, CALL_LIMIT_SECONDS / 60 - 5];
 
 export function callNotice(elapsed: number, total: number | null, agents: number | null): string {

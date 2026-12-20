@@ -162,6 +162,12 @@ test("one cumulative call notice per milestone across recovery, with a final war
   assert.equal(events.length,6);
   assert.equal(events.at(-1),55);
   assert.match(speech.at(-1),/55 minutes.*5 minutes/);
+  voice.lastNoticeMinute=0;
+  elapsed=900;
+  const interrupted=voice.sendCallNotice();
+  voice.lastSpeechAt=Date.now();
+  await interrupted;
+  assert.equal(events.length,6);
 });
 
 test("prewarm, incremental Handoff, lost stream after a tool, HTTP replay and new socket", async t => {

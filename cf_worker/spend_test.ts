@@ -2,8 +2,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { budgetClause, currentCallCost, liveCost, monthStart, responseUsage, tokenCost } from "./src/spend.ts";
+import { budgetClause, canOfferRecovery, currentCallCost, liveCost, monthStart, responseUsage, tokenCost } from "./src/spend.ts";
 import type { Env } from "./src/types.ts";
+
+assert.equal(canOfferRecovery(38), false);
+assert.equal(canOfferRecovery(39), true);
 
 // The prompt-caching guide's own example, at gpt-6.1-sol's prices: 1,000 ordinary, 4,000 cached,
 // 3,000 written for 30 minutes and 4,000 for 12 hours, plus 500 output.
