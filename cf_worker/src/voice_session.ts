@@ -4723,6 +4723,7 @@ export class VoiceSession {
     if (this.recording) throw new Error("a recording is already in progress");
     if (!this.liveAttached) throw new Error("no call is active");
     const maxSeconds = Math.min(600, Math.max(5, Number.isFinite(maxSecondsInput) ? maxSecondsInput : 300));
+    this.personalFiles().checkCapacity(44 + Math.ceil(maxSeconds * 48_000));
     this.clipPending = true;
     try {
       await this.awaitLull();

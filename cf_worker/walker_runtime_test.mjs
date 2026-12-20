@@ -68,6 +68,7 @@ try {
   assert.equal((await run("for(let i=0; i<33; i++) add(i);", 32)).ok, false);
   assert.equal((await run("return 'x'.repeat(40000);")).error.kind, "Limit");
   const infinite = await run("while (true) {}");
+  assert.equal(infinite.error.kind, "Limit");
   assert.match(infinite.error.message, /Walker fuel exhausted/, JSON.stringify(infinite));
   console.log("Walker runtime passed.");
 } finally {

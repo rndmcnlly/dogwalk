@@ -92,6 +92,13 @@ export class PersonalFiles {
     return { removed: true };
   }
 
+  checkCapacity(bytes: number): void {
+    const usage = this.sql.exec<{ n: number; size: number }>(
+      "SELECT count(*) AS n, coalesce(sum(bytes),0) AS size FROM personal_files").one();
+    if (usage.n >= 500 || usage.size + bytes > 256 * 1024 * 1024)
+      throw new Error("Personal storage full (500 files or 256 MiB); ask before deleting anything.");
+  }
+
   save(name: string, data: Uint8Array, recording = false): PersonalFile {
     const path = `personal/${crypto.randomUUID()}/${transferName(name)}`;
     const saved = new Date().toISOString();
@@ -100,10 +107,7 @@ export class PersonalFiles {
     const seconds = recording ? (bytes - 44) / RATE : null;
     if (bytes > (recording ? 600 * RATE + 44 : IMPORT_LIMIT)) throw new Error("Personal file too large");
     this.storage.transactionSync(() => {
-      const usage = this.sql.exec<{ n: number; size: number }>(
-        "SELECT count(*) AS n, coalesce(sum(bytes),0) AS size FROM personal_files").one();
-      if (usage.n >= 500 || usage.size + bytes > 256 * 1024 * 1024)
-        throw new Error("Personal storage full (500 files or 256 MiB); ask before deleting anything.");
+      this.checkCapacity(bytes);
       this.sql.exec("INSERT INTO personal_files VALUES (?,?,?,?,?)", path, name, bytes, saved, seconds);
       for (let at = 0; at < bytes; at += CHUNK) {
         this.sql.exec("INSERT INTO personal_chunks VALUES (?,?,?)", path, at / CHUNK, data.slice(at, at + CHUNK).buffer);

@@ -21,9 +21,17 @@ const bundle = await build({
         const text = (await call("get",n.id)).text;
         await call("remove",n.id,edited.revision);
         const files = new PersonalFiles(this.storage);
+        await this.storage.put("call_transcripts", [{ended_at:"2026-12-19", entries:[
+          {role:"caller",text:"İstanbul ".repeat(220)+"Needle.*"}
+        ]}]);
+        const hits = await personal(this.storage, [], "history.search", ["needle.*",""], () => {});
+        if (!hits[0]?.text.endsWith("Needle.*")) throw Error("Wrong Unicode search offset");
         const data = new Uint8Array(600*48000+44);
         data[data.length-1] = 37;
         const file = files.save("sample.wav",data,true);
+        let refused = false;
+        try { files.checkCapacity(256*1024*1024); } catch { refused = true; }
+        if (!refused) throw Error("Recording capacity check failed");
         files.window(file.path,20,30);
         const copy = new Uint8Array(await new Response(files.stream(file)).arrayBuffer());
         files.remove(file.path);

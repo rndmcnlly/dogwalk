@@ -27,7 +27,8 @@ export async function runWalker(
       return response;
     });
     const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Walker deadline exceeded.")), 15_000);
+      // Allow the VM's 45 s budget plus compilation and RPC overhead.
+      timer = setTimeout(() => reject(new Error("Walker deadline exceeded.")), 50_000);
     });
     return JSON.parse(await Promise.race([result, deadline]));
   } catch {

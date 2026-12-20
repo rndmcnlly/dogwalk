@@ -83,7 +83,8 @@ async function execute(source: string, declarations: string, prelude: string, in
   const prefix = `function __call(op, ...args) { return __host(op, ...args).value; }\n${prelude}\n`;
   const offset = prefix.split(/\r\n?|\n|\u2028|\u2029/).length - 1;
   const runtime = Runtime.make({
-    limits: { timeoutMs: 10_000, maxOutputBytes: 32_768, maxValueDepth: 32 },
+    // Host waits include up to 30 seconds of playback and its acknowledgement.
+    limits: { timeoutMs: 45_000, maxOutputBytes: 32_768, maxValueDepth: 32 },
     globals: () => ({
       __host: Host.fn(([op, ...args]) => ({
         value: Host.getter(async () => {
@@ -104,6 +105,8 @@ async function execute(source: string, declarations: string, prelude: string, in
   // A host exception may originate in the prelude. Find the first caller
   // frame in the emitted function and undo both the prelude and TS wrapper.
   const message = result.error.message.slice(0, 4096);
+  if (result.error.kind === "ExecutionFailure" && message.includes("Walker fuel exhausted"))
+    return { ok: false, error: { kind: "Limit", message: "Walker fuel exhausted" } };
   const frames = [...message.matchAll(/<program>:(\d+):(\d+)/g)].map(m => ({ line: +m[1], column: +m[2] }));
   if (result.error.location) frames.unshift(result.error.location);
   for (const frame of frames) {

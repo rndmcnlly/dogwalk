@@ -79,12 +79,14 @@ export async function personal(storage: DurableObjectStorage, current: Excerpt[]
       ended: c.ended_at, count: c.entries.length,
       preview: c.entries.filter(e => e.role === "caller").map(e => e.text).join(" ").slice(0, 300),
     }));
-    const q = field(args[0], 256).toLowerCase();
-    return calls.flatMap(c => c.entries.filter(e => e.text.toLowerCase().includes(q))
-      .map(e => {
-        const at = e.text.toLowerCase().indexOf(q);
-        return { ended: c.ended_at, ...excerpt(e), text: e.text.slice(Math.max(0, at - 200), at + q.length + 200) };
-      })).slice(0, 40);
+    // Literal matching on the original string preserves offsets across case folding.
+    const literal = new RegExp(field(args[0], 256).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+    return calls.flatMap(c => c.entries.flatMap(e => {
+      const hit = literal.exec(e.text);
+      if (!hit) return [];
+      return [{ ended: c.ended_at, ...excerpt(e),
+        text: e.text.slice(Math.max(0, hit.index - 200), hit.index + hit[0].length + 200) }];
+    })).slice(0, 40);
   }
   const prefix = "note:";
   if (op === "notes.search") {
