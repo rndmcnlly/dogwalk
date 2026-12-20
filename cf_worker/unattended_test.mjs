@@ -24,6 +24,8 @@ function setup() {
   });
   const running = {id:"a",agentSessionId:"one",turnState:"in_progress"};
   Object.assign(session, {
+    callSid:"current", sandboxCallSid:null, permissionRetries:new Map(),
+    queuePermissionSync:s=>session.syncPermissions(s),
     sessions:new Map([["a", running]]), permissions:new Map(), active:{one:{type:"running"}},
     attachedSandboxId:"box", sandboxId:"box", identityHash:"owner", liveAttached:false,
     state:{storage:{get:async()=>undefined,getAlarm:async()=>alarm,setAlarm:async t=>alarm=t,deleteAlarm:async()=>alarm=0}},
@@ -169,10 +171,14 @@ test("lease release failure preserves completion while admission still fails clo
   await assert.rejects(session.persistSessions(),/D1 unavailable/);
 });
 
-test("live calls without work stay up; stale work and provider pauses do not trigger starts", async()=>{
+test("a call keeps only an activated Sandbox up; stale work and provider pauses do not trigger starts", async()=>{
   const live=setup();
   live.session.sessions.clear();
   live.session.liveAttached=true;
+  await live.advance(10);
+  assert(live.alarm());
+  assert.equal(live.calls.idle,0);
+  live.session.sandboxCallSid=live.session.callSid;
   await live.advance(65);
   assert.equal(live.calls.idle,13);
   assert.equal(live.calls.check,0);

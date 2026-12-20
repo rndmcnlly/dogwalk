@@ -1,4 +1,6 @@
 export interface Env {
+  WALKER?: Service<import("./walker_worker").default>;
+  TAVILY_API_KEY?: string;
   DB: D1Database;
   VOICE_SESSIONS: DurableObjectNamespace;
   TWILIO_AUTH_TOKEN: string;

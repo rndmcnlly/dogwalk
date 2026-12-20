@@ -33,6 +33,8 @@ SILENCE = b"\xff"  # mu-law zero
 
 # A scenario is caller lines and gaps: str = speak it, int = that many ms of silence.
 SCENARIOS = {
+    "reference": ["Look up the original paper on the chameleon effect and tell me its title.", 12000],
+    "note": ["Make a note for my seminar. Compare shadowing with speech accommodation.", 12000],
     "plain": ["Can you start a new session in the dogwalk project and have it fix the failing tests?", 12000],
     "trailing": ["Check on Juniper for me.", 250, "And tell me whether the tests passed this time.", 12000],
     "correction": ["Start a session in the bayleaf project.", 700, "No, sorry, the dogwalk project, not bayleaf.", 12000],
@@ -131,7 +133,11 @@ async def run(client: AsyncOpenAI, name: str, rep: int, fe: dict, args, cache: P
             # Stand-in for the Orchestrator: a brief at once, a say after --reply-ms.
             await conn.session.thinking.append(delegation_id=delegation_id, content="Working on it; nothing has started yet.")
             await asyncio.sleep(args.reply_ms / 1000)
-            await conn.session.commentary.append(delegation_id=delegation_id, content="Tell the caller that's handled and nothing else needs their attention.")
+            content = {
+                "reference": "The 1999 paper by Chartrand and Bargh is called The Chameleon Effect: The Perception-Behavior Link and Social Interaction.",
+                "note": "Saved the seminar note about comparing shadowing with speech accommodation.",
+            }.get(name, "Tell the caller that's handled and nothing else needs their attention.")
+            await conn.session.commentary.append(delegation_id=delegation_id, content=content)
             if replies[0] is not asyncio.current_task() or args.beat_lane == "none":
                 return  # one beat stream per session, from the first delegation
             for i, text in enumerate(BEATS.get(name, [])):

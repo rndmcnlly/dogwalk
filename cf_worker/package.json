@@ -4,19 +4,26 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "dev": "wrangler dev -c wrangler.toml -c wrangler.walker.toml",
+    "deploy": "wrangler deploy -c wrangler.walker.toml && wrangler deploy",
+    "test:assistant": "node walker_runtime_test.mjs && node --experimental-strip-types walker_web_test.ts && node --test walker_watches_test.mjs",
     "tail": "wrangler tail",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "test:walker-runtime": "node walker_runtime_test.mjs",
     "db:init": "wrangler d1 execute dogwalk --file=schema.sql",
     "db:init:remote": "wrangler d1 execute dogwalk --remote --file=schema.sql"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260718.1",
+    "@jridgewell/trace-mapping": "0.3.31",
+    "esbuild": "0.28.1",
+    "miniflare": "4.20260714.0",
     "typescript": "^7.0.2",
     "wrangler": "^4.112.0"
   },
   "dependencies": {
-    "jose": "^6.2.3"
+    "jose": "^6.2.3",
+    "psychoscript": "0.20.0",
+    "typescript-walker": "npm:typescript@5.9.3"
   }
 }

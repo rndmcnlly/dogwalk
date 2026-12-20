@@ -656,7 +656,19 @@ RECORDED_CACHE_DIAGNOSIS = {"type": "cache_miss", "reason": "input_changed", "co
                             "cache_missed_tokens": 5}
 
 ORCHESTRATOR_SCRIPT = [
-    # Session tools fail fast while the Sandbox is still starting.
+    # Through the real service binding, before anything needs a Sandbox.
+    ("call_started", lambda ctx: [call("wrong-type", "execute", source="""
+        notebook.create("Never saved", "must not run")
+        return (await getSandbox()).sessions.get(42)
+    """)]),
+    ("call_started", lambda ctx: [call("native", "execute", source="""
+        const note: Note = notebook.create("Question", "Check the original paper")
+        const edited = notebook.edit(note.id, note.revision, note.title, note.text + " tomorrow")
+        const watch = watches.after("reading", 180)
+        return [notebook.search().map(n => n.text), watches.cancel(watch.name),
+                history.calls().length, sessions.list().length, web.current(), files.list().length]
+    """)]),
+    # The first session operation activates the Sandbox and fails fast while the Agent starts.
     ("call_started", lambda ctx: [
         call("cs-brief", "brief", text=CALL_BRIEF, delegation_id=None),
         call("cs-create", "create_managed_session", alias="Early", directory="."),
@@ -745,6 +757,17 @@ ORCHESTRATOR_SCRIPT = [
     ("[handoff del-x]", lambda ctx: [call("x-inspect", "inspect_managed_session", alias="Juniper")]),
     # Second call: digits without a system meaning still reach the Orchestrator.
     ('"key":"7"', lambda ctx: [call("k7-say", "say", text=KEYPAD_SAY, delegation_id=None)]),
+    ('"key":"6"', lambda ctx: [call("recall", "execute", source="""
+        const [previous] = history.calls()
+        return [notebook.search("question")[0]?.revision, history.search("tiny verified").length,
+                previous && history.read(previous.ended).some(e => e.role === "caller")]
+    """)]),
+    ('"key":"6"', lambda ctx: [call("record-note", "start_recording", max_seconds=10)]),
+    ("[harness event] recording_saved:", lambda ctx: [
+        call("replay-note", "play_audio", start_seconds=5, duration_seconds=1,
+             path=next(re.search(r'recording_saved: \{"path":"([^"]+)"', str(item["content"]))[1]
+                       for item in ctx if item.get("role") == "user" and "recording_saved:" in str(item["content"])))
+    ]),
     ("[handoff del-v1]", lambda ctx: [call("v1-read", "vouch_for_number", recipient_phone=BOUND_PHONE, caller_confirmed_readback=True)]),
     ("[handoff del-v2]", lambda ctx: [call("v2-set", "vouch_for_number", recipient_phone=BOUND_PHONE, caller_confirmed_readback=True)]),
     ("[handoff del-v2]", lambda ctx: [call("v2-list", "list_vouches")]),
@@ -847,6 +870,7 @@ ACCESS_PROGRAM = (
     'notes = Document("REPORT.md", "Read it here")\nup = Upload("talk-slides", "Drop the slides here")'
 )
 STEP_IDS = [
+    "wrong-type", "native",
     "fast", "fast-status",
     "cs-brief", "cs-create", "cs-list", "dr-brief", "h1-brief", "h1-create", "h1-begin", "h1-say-url", "h1-say",
     "ts-say", "h2-inspect", "h2-unfollow", "h2-say", "f-begin", "f-inspect", "o-begin", "o-inspect",
@@ -858,7 +882,7 @@ STEP_IDS = [
     "wb-pair", "wb-say", "wb-accept", "wb-unnamed", "wb-ghost", "wb-slides", "wm-pair", "wm-say", "wm-accept", "we-rename", "we-preview", "we-say",
     "k9-access", "k9-state", "kB-revoke", "kB-state", "we-unpair", "we-state", "we-say2",
     "k8-say", "pu-code-say", "rf-pair", "rf-say", "rf-refuse", "dc-pair", "dc-say", "dl-accept",
-    "sk-load", "sk-read", "sk-bad",
+    "sk-load", "sk-read", "sk-bad", "record-note", "replay-note", "recall",
 ]
 
 
@@ -906,8 +930,14 @@ class OrchestratorMock(BaseHTTPRequestHandler):
             }]})
             return
         with OrchestratorMock.lock:
+            if not OrchestratorMock.requests:
+                OrchestratorMock.before_first_tool = (
+                    DaytonaMock.searches, DaytonaMock.detail_reads, DaytonaMock.start_count, DaytonaMock.preview_reads,
+                )
             OrchestratorMock.requests.append((headers, payload))
             context = payload["input"]
+            if any(item.get("call_id") == "native" and item["type"] == "function_call_output" for item in context) and not hasattr(OrchestratorMock, "after_native"):
+                OrchestratorMock.after_native = (DaytonaMock.searches, DaytonaMock.detail_reads, DaytonaMock.start_count, DaytonaMock.preview_reads)
             user_text = "\n".join(
                 str(item["content"]) for item in context if item.get("role") == "user"
             )
@@ -996,7 +1026,7 @@ INSERT INTO users (identity_hash, registered_at, last_seen_at, home_phone, home_
 VALUES ('{identity}', unixepoch(), unixepoch(), '{TEST_PHONE}', unixepoch());
 INSERT INTO access_root SELECT 1,id FROM users WHERE home_phone='{TEST_PHONE}';
 INSERT INTO sandbox_assignments (user_id, provider_id, state, provisioning_started_at, last_checked_at)
-VALUES ((SELECT id FROM users WHERE identity_hash = '{identity}'), 'mock-sandbox-1', 'started', unixepoch(), unixepoch());
+VALUES ((SELECT id FROM users WHERE identity_hash = '{identity}'), NULL, 'unassigned', 0, NULL);
 -- CA_VOICE_TEST carries front-door trace context; the others are calls from before it existed.
 INSERT INTO voice_calls (call_sid, phone_number, status, started_at, last_activity_at, trace_id, span_id, user_id)
 SELECT call_sid, '{TEST_PHONE}', 'in-progress', unixepoch(), unixepoch(), trace_id, span_id,
@@ -1408,7 +1438,14 @@ async def run_protocol(identity: str) -> None:
         assert '"caller_id":null' in started_event
         assert '"identity":' not in started_event
         assert "matched" not in greeting["content"].lower() and "user_id" not in started_event
-        assert "agent_connecting" in started_event
+        assert "agent_connecting" not in started_event
+        assert OrchestratorMock.before_first_tool == (0, 0, 0, 0)
+        bad = OrchestratorMock.tool_output("wrong-type")
+        assert not bad["ok"] and bad["error"]["kind"] == "TypeScript", bad
+        native = OrchestratorMock.tool_output("native")
+        assert native == {"ok": True, "value": [["Check the original paper tomorrow"], True, 0, 0, None, 0]}, native
+        assert OrchestratorMock.after_native == (0, 0, 0, 0)
+        assert DaytonaMock.searches == 1 and DaytonaMock.preview_reads == 1
         await next_matching(mocks.live_messages, appended("thinking", READY_BRIEF))
         early = OrchestratorMock.tool_output("cs-create")
         assert early["ok"] is False and "still starting" in early["error"], early
@@ -1841,6 +1878,23 @@ async def run_protocol(identity: str) -> None:
         # Other digits still reach the Orchestrator with their conversational context.
         await mocks.send_live(dtmf("7"))
         await next_matching(mocks.live_messages, appended("commentary", KEYPAD_SAY))
+        # A personal voice note crosses a SQLite chunk boundary. Replay a window
+        # across that boundary without uploading the WAV or running ffmpeg.
+        await mocks.send_live(dtmf("6"))
+        await wait_for(outputs_back("record-note"), 15)
+        recall = OrchestratorMock.tool_output("recall")
+        assert recall["ok"] and recall["value"][0] == 2 and recall["value"][1] >= 1 and recall["value"][2], recall
+        assert OrchestratorMock.tool_output("record-note")["ok"]
+        pcm = base64.b64encode(b"\x10\x10\xf0\xef" * 12000).decode()
+        for _ in range(6):
+            await mocks.send_live({"type": "session.input_audio.append", "audio": pcm})
+        await mocks.send_live(dtmf("#"))
+        await wait_for(outputs_back("replay-note"), 15)
+        replay = OrchestratorMock.tool_output("replay-note")
+        assert replay["playback_confirmed"] and replay["seconds"] == 1 and replay["source_seconds"] == 6, replay
+        assert any('recording_saved: {"path":"personal/' in line and '"silent":false' in line
+                   for line in heard_lines("recording_saved:"))
+        assert not any("dogwalk-clip-" in str(script) for script in DaytonaMock.executed)
         for i, (text, tool) in enumerate([("Vouch for this number", "v1-read"), ("Yes", "v2-list"),
                                            ("Retract my vouch", "v3-read"), ("Yes", "v4-remove")], 1):
             at = 30000 + i * 1000
@@ -3229,7 +3283,7 @@ def start_wrangler(wrangler: str) -> subprocess.Popen:
     process = subprocess.Popen(
         [
             wrangler,
-            "dev", *PERSIST,
+            "dev", "-c", "wrangler.toml", "-c", "wrangler.walker.toml", *PERSIST,
             "--port",
             str(WORKER_PORT),
             "--inspector-port",

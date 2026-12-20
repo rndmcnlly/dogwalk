@@ -27,6 +27,7 @@ npx wrangler secret put OPENAI_API_KEY          # dogwalk-voice-frontend
 npx wrangler secret put ORCHESTRATOR_API_KEY    # dogwalk-orchestrator
 npx wrangler secret put OPENAI_WEBHOOK_SECRET
 npx wrangler secret put ADMIN_PASSWORD
+npx wrangler secret put TAVILY_API_KEY         # public search and extraction
 npm run deploy
 ```
 
@@ -111,12 +112,12 @@ Sandbox holds a `dtns_` placeholder; see `../SANDBOX_AGENT_GATEWAY.md`.
 
 If a sandbox is deleted directly in Daytona, D1 temporarily retains a stale
 provider ID. Daytona keeps answering for a deleted Sandbox, with status `deleted`,
-which the adapter reads as 404. On the next registered call that atomically clears the
+which the adapter reads as 404. On the next Sandbox activation that atomically clears the
 reference and starts idempotent replacement provisioning. The User is
 retained; the deleted sandbox's files and Agent-held session history are not.
 
 Sandboxes pause after 15 idle minutes, keeping memory as well as disk. Daytona also
-sets a 24-hour run deadline. Nothing but a call wakes one (`wake_on_request` is off). A call resumes that same
+sets a 24-hour run deadline. `wake_on_request` is off. A Workspace request resumes that same
 Sandbox, usually within a few seconds, with the Agent's processes, files, and session
 history, until Dogwalk reaps it (below). Replacement otherwise occurs only after explicit
 provider-side deletion or the caller's confirmed recovery replacement.
@@ -301,10 +302,46 @@ plays "Back." Actions are recorded as `menu.*` Call Activity. Status, hanging
 up, pairing, and a voice-confirmed restart are voice operations
 (below).
 
+## Code Mode and on-demand computing
+
+The voice Worker can admit an active number with an unassigned Sandbox. It uses local
+session projections for status. Unfinished work and Workspace operations activate
+Daytona; `agent_connected` resumes requests held during startup. The Root Number
+and Vouch graph need no migration.
+
+`npm run dev` serves both Workers. `deploy.py` publishes the private `dogwalk-walker`
+service before `dogwalk`. `TAVILY_API_KEY` is a secret on **dogwalk only**.
+Without it search and extraction return an unavailable error. Neither service
+requires a new database binding. Use `npm run test:assistant` plus the integration
+suites. Use `delegation_probe.py --only reference,note,chitchat` to check the
+Voice Frontend independently of the Orchestrator.
+
+The execute tool exposes the static declarations in `src/assistant.ts` to both
+Astra and the checker. A private Worker checks the whole async function body
+with the JS compiler (TypeScript 5.9, distinct from the repo's TS 7 build),
+then runs emitted JS in Psychoscript. Host getters suspend guest operations
+over service RPC. The voice isolate keeps the credentials and validates each
+operation. The scheduler fuel check in `build_walker.mjs` depends on the pinned
+VM version; review it when upgrading. Script variables last one invocation.
+Runtime failure can follow successful effects; inspect before repeating.
+
+- Notes: 256 per User, up to 16,000 characters each. `history.calls()` lists
+  up to ten retained voice sessions; `history.read` pages through transcript
+  entries. The Notebook survives Compaction and Sandbox replacement.
+- Web: up to 16 requests per live connection. Search, open a result, then use
+  `web.current()` to read, find, or list links. The page cache ends on disconnect.
+- Watches: `watches.after` and `watches.activity` are one-shot. Activity uses
+  a literal substring. Fixed cues are gated on quiet; normal delivery wakes
+  the Orchestrator. Watches end with the live connection.
+- Files: personal WAV playback is local. Explicit transfers copy bytes between
+  User storage and `~/uploads/personal/` without passing bytes through the model.
+  Personal storage is capped at 256 MiB or 500 files. Imports are capped at 8 MiB.
+  Text operations use new files and an 8 KiB limit.
+
 ## Voice Sessions
 
 Calls use secure SIP (`TLS` signaling and `SRTP` media) to hand the active
-audio leg directly to OpenAI GPT-Live. A sandbox-keyed SQLite Durable Object owns
+audio leg directly to OpenAI GPT-Live. A User-keyed SQLite Durable Object owns
 the Agent Connection and persisted Managed Session projection; it attaches one
 GPT-Live sideband WebSocket. Ending the call detaches that sideband but does not
 cancel active Prompt Turns or close ACP Sessions.
@@ -436,9 +473,9 @@ Audio goes to the caller as GPT-Live output fixtures. There are no event
 sounds: an event reaches the caller as speech, from the Orchestrator it wakes,
 or for a discarded recording the fixed line "Recording discarded." The only
 tone is the recording beep (`RECORDING_BEEP` in `src/audio.ts`). `play_audio` renders a window of any Workspace audio or video file with
-`ffmpeg` in the Sandbox. `start_recording` mutes the Voice Frontend, buffers the
-caller audio GPT-Live reflects to the sideband, and saves a WAV under
-`recordings/` when the caller presses pound (star discards), after 20 s of
+`ffmpeg` in the Sandbox. `start_recording` asks the Voice Frontend to stay quiet, buffers the
+caller audio GPT-Live reflects to the sideband, and saves a personal WAV in
+SQLite when the caller presses pound (star discards), after 20 s of
 silence, or at its limit. Keypad presses arrive as `transport.dtmf.received`
 (see Keypad).
 

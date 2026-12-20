@@ -1,0 +1,18 @@
+# Deploy this service before dogwalk: wrangler deploy -c wrangler.walker.toml.
+# `npm run dev` runs both Workers locally. Wrangler automatically builds the
+# private bundle for both commands. `npm run test:walker-runtime` tests RPC.
+name = "dogwalk-walker"
+main = ".wrangler/walker/worker.js"
+compatibility_date = "2026-07-20"
+workers_dev = false
+preview_urls = false
+no_bundle = true
+
+[build]
+command = "node build_walker.mjs"
+watch_dir = ["src/walker_worker.ts", "build_walker.mjs"]
+
+# Includes type checking and native VM operations (e.g. RegExp) that cannot
+# yield to a JS timer. This Worker has no secrets, storage or service bindings.
+[limits]
+cpu_ms = 2000

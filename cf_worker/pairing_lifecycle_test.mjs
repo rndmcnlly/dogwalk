@@ -75,6 +75,7 @@ function harness(hash = async () => "ticket-hash", failDelete = false, fetch = n
   let closed = false, saved = false;
   const stored = new Map();
   Object.assign(session, {
+    web: {clear() {}}, callWatches: {reset() {}},
     pairing: { codeHash: "code-hash", expiresAt: Date.now() + 90_000, display: "main", unclaimedTimer: 3, claim: null },
     liveAttached: true, liveSessionId: "live-1", identityHash: "identity", callSid: "call-1",
     live: { readyState: 1, close: () => { closed = true; } },
