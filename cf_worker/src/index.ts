@@ -137,6 +137,7 @@ const DialSip = (uri: string, seconds: number) =>
 const secondsLeft = (call: { started_at: number }) =>
   Math.min(CALL_LIMIT_SECONDS, call.started_at + CALL_LIMIT_SECONDS - Math.floor(Date.now() / 1000));
 const endAtLimit = () => twiml(Say("This call has reached the one-hour limit. Call back to continue. Goodbye.") + Hangup());
+const GATHER_TIMEOUT_SECONDS = 8;
 
 const GatherSpeech = (
   promptText: string,
@@ -151,7 +152,7 @@ const GatherSpeech = (
 };
 
 const GatherDtmf = (promptText: string, actionPath: string) =>
-  `<Gather input="dtmf" numDigits="1" timeout="8" action="${escapeXml(actionPath)}" method="POST">${Say(promptText)}</Gather>`;
+  `<Gather input="dtmf" numDigits="1" timeout="${GATHER_TIMEOUT_SECONDS}" action="${escapeXml(actionPath)}" method="POST">${Say(promptText)}</Gather>`;
 
 const escapeXml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -1243,7 +1244,7 @@ async function handleAfterLive(req: Request, env: Env, ctx: ExecutionContext): P
   await env.DB.prepare("DELETE FROM call_handoffs WHERE call_sid = ?").bind(callSid).run();
   if (handoff?.action === "hangup") return twiml(Hangup());
   // Leave time to hear and answer the recovery prompt when the SIP leg ends.
-  if (secondsLeft(user) <= 5) return endAtLimit();
+  if (secondsLeft(user) <= GATHER_TIMEOUT_SECONDS) return endAtLimit();
 
   if (handoff?.action === "recovery") return recoveryMenu("Recovery options. ");
   return recoveryMenu(await voiceRefusal(env, callSid) ?? "Voice dropped. ");
@@ -1293,7 +1294,7 @@ async function handleRecovery(req: Request, env: Env): Promise<Response> {
   const digit = String(form.get("Digits") ?? "");
   const user = from && callSid ? await callUser(env, callSid, from) : null;
   if (!from || !user) return twiml(Hangup());
-  if (secondsLeft(user) <= 0) return endAtLimit();
+  if (secondsLeft(user) <= GATHER_TIMEOUT_SECONDS) return endAtLimit();
   if (digit === "9") return twiml(Hangup());
   if (digit === "1" || digit === "0") return twiml(Redirect("/voice"));
   if (digit === "3") {
@@ -1325,7 +1326,7 @@ async function handleRecoveryConfirm(req: Request, env: Env): Promise<Response> 
   const from = normalizePhone(form.get("From"));
   const callSid = String(form.get("CallSid") ?? "");
   const user = from && callSid ? await callUser(env, callSid, from) : null;
-  if (user && secondsLeft(user) <= 0) return endAtLimit();
+  if (user && secondsLeft(user) <= GATHER_TIMEOUT_SECONDS) return endAtLimit();
   if (!from || String(form.get("Digits") ?? "") !== "3" || !user) {
     return recoveryMenu("Cancelled. ");
   }

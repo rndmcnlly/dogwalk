@@ -152,6 +152,16 @@ test("one cumulative call notice per milestone across recovery, with a final war
   await voice.sendCallNotice();
   assert.equal(events.at(-1),55);
   assert.equal(events.length,5);
+  // A deferred notice crosses the final milestone while reading the ledger.
+  voice.lastNoticeMinute=30;
+  elapsed=3299;
+  const deferred=voice.sendCallNotice();
+  elapsed=3300;
+  await deferred;
+  await voice.sendCallNotice();
+  assert.equal(events.length,6);
+  assert.equal(events.at(-1),55);
+  assert.match(speech.at(-1),/55 minutes.*5 minutes/);
 });
 
 test("prewarm, incremental Handoff, lost stream after a tool, HTTP replay and new socket", async t => {
