@@ -121,6 +121,12 @@ async function execute(source: string, declarations: string, prelude: string, in
 }
 
 export default class WalkerWorker extends WorkerEntrypoint {
+  // Cloudflare requires a registered event handler on upload (10068).
+  // Only the service binding's run() method accepts programs.
+  fetch(): Response {
+    return new Response(null, { status: 404 });
+  }
+
   async run(source: string, declarations: string, prelude: string, invoke: Bridge): Promise<string> {
     try {
       return JSON.stringify(await execute(source, declarations, prelude, invoke));
