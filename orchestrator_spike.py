@@ -777,7 +777,8 @@ def render_event(event: dict) -> str:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--workspace", default="/tmp/dogwalk-spike")
-    parser.add_argument("--model", default="gpt-6.3-astra")
+    catalog = json.loads((Path(__file__).parent / "cf_worker/src/orchestrator_models.json").read_text())
+    parser.add_argument("--model", default=catalog["defaultModel"])
     parser.add_argument("--effort", default="low", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--idle-timeout", type=float, default=900)
     parser.add_argument("--server", help="attach to a running opencode serve (password from OPENCODE_PASSWORD) instead of starting one")

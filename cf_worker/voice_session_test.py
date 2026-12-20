@@ -59,10 +59,10 @@ ORCHESTRATOR_MOCK_PORT = PORT_BASE + 5
 WRANGLER_LOG = Path(tempfile.gettempdir()) / f"dogwalk-voice-session-{PORT_BASE}.log"
 IDENTITY_SECRET = f"local-identity-secret-{secrets.token_hex(8)}"
 # Responses usage with cache reads and writes, kept verbatim, and what the Worker charges for it:
-# 100 ordinary at $8/M, 600 cached at $0.40/M, 300 written at $10/M, 50 out at $40/M.
+# 100 ordinary at $2/M, 600 cached at $0.10/M, 300 written at $2.50/M, 50 out at $10/M.
 MOCK_USAGE = {"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 300},
               "output_tokens": 50, "output_tokens_details": {"reasoning_tokens": 20}}
-MOCK_STEP_USD = (100 * 8 + 600 * 0.4 + 300 * 10 + 50 * 40) / 1_000_000
+MOCK_STEP_USD = (100 * 2 + 600 * 0.1 + 300 * 2.5 + 50 * 10) / 1_000_000
 OPENAI_WEBHOOK_KEY = secrets.token_bytes(32)
 OPENAI_WEBHOOK_SECRET = "whsec_" + base64.b64encode(OPENAI_WEBHOOK_KEY).decode()
 TRACEPARENT = re.compile(r"00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-01")
@@ -1623,7 +1623,7 @@ async def run_protocol(identity: str) -> None:
             assert headers.get("traceparent") == f"00-{start['trace_id']}-{start['span_id']}-01", headers.get("traceparent")
             assert "tracestate" not in headers and "baggage" not in headers
             assert (start["request_model"], start["server_address"], start["server_port"], start["reasoning_level"]) == (
-                "gpt-6.3-astra", "127.0.0.1", ORCHESTRATOR_MOCK_PORT, "low"), start
+                "gpt-6.2-sol", "127.0.0.1", ORCHESTRATOR_MOCK_PORT, "low"), start
             client = start["request_id"].replace("-", "")
             heard = next(row for row in timed if row["event"] == "model.headers" and row["request_id"] == start["request_id"])
             assert heard["provider_request_id"] == f"req_{client}", heard
@@ -1742,7 +1742,7 @@ async def run_protocol(identity: str) -> None:
         greeting_request = OrchestratorMock.greeting_requests[-1]
         assert tool_result(greeting_request["input"], "h4-end")["status"] == "ending call"
         assert not outputs_back("h4-end")(), "hangup continued the Orchestrator loop"
-        assert greeting_request["tools"] and greeting_request["model"] == "gpt-6.3-astra"
+        assert greeting_request["tools"] and greeting_request["model"] == "gpt-6.2-sol"
         # The greeting and the Memory writer share the steps' prefix, so the cache serves them.
         step = next(payload for _, payload in reversed(OrchestratorMock.requests) if payload.get("tool_choice") != "none")
         prefix = ("model", "instructions", "tools", "parallel_tool_calls", "reasoning", "include")
@@ -2620,7 +2620,7 @@ async def run_protocol(identity: str) -> None:
         for headers, payload in requests:
             # The Orchestrator bills to its own key, never the Voice Frontend's.
             assert headers.get("authorization") == "Bearer local-orchestrator-token"
-            assert payload["model"] == "gpt-6.3-astra" and payload["reasoning"]["effort"] == "low"
+            assert payload["model"] == "gpt-6.2-sol" and payload["reasoning"]["effort"] == "low"
             assert payload["store"] is False and payload["parallel_tool_calls"] is True
             assert "Session Orchestrator" in payload["instructions"]
             assert "The session model:" in payload["instructions"]
@@ -3331,8 +3331,7 @@ def start_wrangler(wrangler: str) -> subprocess.Popen:
             f"OPENAI_LIVE_ATTACH_BASE:http://127.0.0.1:{SOCKET_PORT}/live",
             "--var",
             f"ORCHESTRATOR_API_BASE:http://127.0.0.1:{ORCHESTRATOR_MOCK_PORT}/v1",
-            "--var", "ORCHESTRATOR_MODEL:gpt-6.3-astra",
-            "--var", "ORCHESTRATOR_PRICE_MODEL:gpt-6.3-astra",
+            "--var", "ORCHESTRATOR_PRICE_MODEL:gpt-6.2-sol",
             "--var", "ORCHESTRATOR_REASONING_EFFORT:low",
             "--var",
             f"ADMIN_PASSWORD:{LOCAL_ADMIN_PASSWORD}",

@@ -2,8 +2,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { budgetClause, currentCallCost, liveCost, monthStart, responseUsage, tokenCost } from "./src/spend.ts";
+import { budgetClause, canOfferRecovery, currentCallCost, liveCost, monthStart, responseUsage, tokenCost } from "./src/spend.ts";
 import type { Env } from "./src/types.ts";
+
+assert.equal(canOfferRecovery(38), false);
+assert.equal(canOfferRecovery(39), true);
 
 // The prompt-caching guide's own example, at gpt-6.1-sol's prices: 1,000 ordinary, 4,000 cached,
 // 3,000 written for 30 minutes and 4,000 for 12 hours, plus 500 output.
@@ -63,18 +66,23 @@ try {
   activity.run(101, "voice.live.attached", "first");
   assert.deepEqual(await currentCallCost(env, "root"), {
     elapsed_seconds: 1, orchestrator_model:"gpt-6.2-sol", orchestrator_usd: 0, voice_frontend_usd: 0, twilio_usd: 0.0125, total_usd: 0.0125,
+    agent_inference_usd: 0, combined_usd: 0.0125,
   });
   for (const purpose of ["prewarm", "greeting", "step", "memory"]) {
     spend.run("root", "orchestrator", 0.01, JSON.stringify({ model: "gpt-6.3-astra", purpose }));
   }
   spend.run("other", "orchestrator", 10, '{"model":"gpt-6.3-astra"}');
   spend.run("root", "orchestrator", 0.01, '{"model":"gpt-6.2-sol"}');
-  spend.run("root", "sandbox_agents", 10, null);
+  spend.run("root", "sandbox_agents", 0.5, null);
+  spend.run("root", "sandbox_agents", 2, null);
+  spend.run("other", "sandbox_agents", 10, null);
+  spend.run(null, "sandbox_agents", 10, null);
   spend.run("root", "baseline", 10, null);
   for (const seconds of [10, 20]) spend.run("root", "voice_frontend", liveCost(seconds), '{"live_session_id":"first"}');
   Date.now = () => 161_000; // 61 seconds inbound, exactly one minute on SIP.
   assert.deepEqual(await currentCallCost(env, "root"), {
     elapsed_seconds: 61, orchestrator_model:"gpt-6.2-sol", orchestrator_usd: 0.05, voice_frontend_usd: 0.05, twilio_usd: 0.021, total_usd: 0.121,
+    agent_inference_usd: 2.5, combined_usd: 2.621,
   });
   Date.now = () => 162_000;
   assert.equal((await currentCallCost(env, "root")).twilio_usd, 0.025);
@@ -83,6 +91,7 @@ try {
   Date.now = () => 190_000; // 71 Live seconds, three SIP minutes, two inbound minutes.
   assert.deepEqual(await currentCallCost(env, "root"), {
     elapsed_seconds: 90, orchestrator_model:"gpt-6.2-sol", orchestrator_usd: 0.05, voice_frontend_usd: 0.0592, twilio_usd: 0.029, total_usd: 0.1382,
+    agent_inference_usd: 2.5, combined_usd: 2.6382,
   });
   spend.run("root", "voice_frontend", liveCost(11), '{"live_session_id":"second"}');
   assert.equal((await currentCallCost(env, "root")).voice_frontend_usd, 0.06);
@@ -90,6 +99,8 @@ try {
   assert.equal((await currentCallCost(env,"root")).orchestrator_usd,null);
   env.ORCHESTRATOR_MODEL = "unknown";
   assert.equal((await currentCallCost(env,"root")).total_usd,null);
+  assert.equal((await currentCallCost(env,"root")).combined_usd,null);
+  assert.equal((await currentCallCost(env,"root")).agent_inference_usd,2.5);
   await assert.rejects(currentCallCost(env, "other"), /unavailable/);
   db.exec("UPDATE voice_calls SET ended_at = 190");
   await assert.rejects(currentCallCost(env, "root"), /unavailable/);

@@ -25,7 +25,8 @@ ACCESS_TEAM_DOMAIN = ""
 ACCESS_AUD = ""
 OPENAI_PROJECT_ID = "proj_jignpSyHyE5k18M1EGYS9Ijx"
 OPENAI_LIVE_MODEL = "gpt-live-1.2"
-ORCHESTRATOR_MODEL = "gpt-6.3-astra"
+# Use the catalog default. To enable direct audio and video inspection:
+# ORCHESTRATOR_MODEL = "gpt-6.3-astra"
 ORCHESTRATOR_REASONING_EFFORT = "low"
 # Advisory threshold only. No software spending limit.
 DOGWALK_MONTHLY_BUDGET_USD = "80"

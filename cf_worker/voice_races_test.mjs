@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
+import { Miniflare } from "miniflare";
 
 const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL("./src/voice_session.ts", import.meta.url))],
@@ -23,6 +24,151 @@ function fixture() {
   });
   return {voice,session};
 }
+
+test("workerd keeps a completed upgrade alive past warm and regular request deadlines", async t => {
+  // Use real loopback upgrades: mocked fetch misses workerd aborting the
+  // WebSocket long after the fetch promise has resolved.
+  const peer = new Miniflare({host:"127.0.0.1", modules:true, script:`export default {
+    async fetch(req) {
+      if (new URL(req.url).pathname === "/stall") await new Promise(r=>setTimeout(r,2000));
+      const [client, server] = Object.values(new WebSocketPair());
+      server.accept();
+      server.addEventListener("close", () => server.close(1000));
+      server.addEventListener("message", e => {
+        const frame = JSON.parse(e.data);
+        if (frame.model !== "silent") server.send(JSON.stringify({type:"response.completed",
+          response:{id:"test", output:[], previous:frame.previous_response_id}}));
+      });
+      return new Response(null,{status:101, webSocket:client});
+    }
+  }`});
+  t.after(()=>peer.dispose());
+  const url = await peer.ready;
+  const script = (await build({entryPoints:[fileURLToPath(new URL("./src/responses_socket.ts",import.meta.url))],
+    bundle:true,write:false,format:"esm"})).outputFiles[0].text;
+  const client = new Miniflare({modules:true,compatibilityDate:"2026-07-20",script:script+`
+    export default { async fetch() {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = ms => timeout(ms === 10000 ? 350 : 550);
+      return Response.json(await Promise.all(["warm","regular","silent","stall"].map(async mode=>{
+        const s = new ResponsesSocket("${url}"+mode, "fake");
+        try {
+          await s.request({input:[{}],model:mode},[],null,undefined,mode==="warm");
+          await new Promise(r=>setTimeout(r,750));
+          if(s.disconnected) return "closed";
+          const r=await s.request({input:[{},{}]},[{}],null);
+          return r.result.previous;
+        } catch(e) {return e.name}
+        finally {s.close()}
+      })));
+    }} `});
+  t.after(()=>client.dispose());
+  assert.deepEqual(await (await client.dispatchFetch("http://local/")).json(),
+    ["test","test","TimeoutError","TimeoutError"]);
+});
+
+test("reconstruction retains a marked prefix before transient Activity, then advances it", async t => {
+  const {voice}=fixture(), frames=[];
+  Object.assign(voice,{env:{ORCHESTRATOR_API_KEY:"fake"}, memory:null,orchestratorContext:[],
+    activitySnapshot:()=>`snapshot ${frames.length}`,recordSpend:async()=>{}});
+  class Socket extends EventTarget {
+    readyState=WebSocket.OPEN;
+    accept(){}
+    close(){this.readyState=WebSocket.CLOSED}
+    send(text) {
+      frames.push(JSON.parse(text));
+      this.dispatchEvent(new MessageEvent("message",{data:JSON.stringify({type:"response.completed",
+        response:{id:"resp_"+frames.length,output:[]}})}));
+    }
+  }
+  t.mock.method(globalThis,"fetch",async()=>({webSocket:new Socket()}));
+  for(let i=0;i<=12;i++){
+    if(i===6 || i===12) voice.responses.close();
+    voice.orchestratorContext.push({role:"user",content:`turn ${i}`});
+    await voice.orchestratorModel();
+  }
+  for(const i of [6,12]){
+    assert.equal(frames[i].previous_response_id,undefined);
+    assert.equal(frames[i].store,false);
+    assert.equal(frames[i-1].input.length,2);
+    assert.deepEqual(frames[i].input[i-6+1],frames[i-6].input[i-6+1]);
+    assert.equal(frames[i].input[i-6+1].content[0].prompt_cache_breakpoint.mode,"explicit");
+    assert.equal(JSON.stringify(frames[i].input).match(/prompt_cache_breakpoint/g).length,4);
+    assert.deepEqual(frames[i].input.filter(x=>typeof x.content==="string" && x.content.startsWith("snapshot ")),
+      [{role:"user",content:`snapshot ${i}`}]);
+  }
+  assert(voice.orchestratorContext.every(item=>typeof item.content==="string"));
+});
+
+test("one cumulative call notice per milestone across recovery, with a final warning and no model wake", async t=>{
+  const {voice}=fixture(), speech=[], events=[];
+  let elapsed=899, reads=0;
+  let alarm;
+  t.mock.method(Date,"now",()=> (10000+elapsed)*1000);
+  Object.assign(voice,{callSid:"root",callStartedAt:10000,lastNoticeMinute:0,lastCommentaryAt:0,
+    state:{storage:{get:async()=>undefined,getAlarm:async()=>alarm,setAlarm:async time=>alarm=time,
+      put:async(key,value)=>{assert.equal(key,"last_call_notice");assert.deepEqual(value,{callSid:"root",minute:Math.floor(elapsed/60)})}}},
+    lastSpeechAt:0,lastWatchCueAt:0,live:{readyState:WebSocket.OPEN},sendLive:m=>speech.push(m.content),
+    orchestratorEvent:async (text,wake)=>{assert.equal(wake,false);assert.match(text,/call_notice/)},
+    record:async (name,d)=>{assert.equal(name,"voice.call_notice");events.push(d.minute)},
+    env:{DB:{prepare:()=>({bind:sid=>({all:async()=>{
+      assert.equal(sid,"root"); reads++;
+      if(elapsed===3300) throw Error("accounting unavailable");
+      return {results:[{started_at:10000,attached:10000,detached:null,recorded_live:0,orchestrator:1,
+        agents:elapsed===900 ? 0 : elapsed===1800 ? 0.002 : 2.5573}]};
+    }})})}}});
+  await voice.scheduleAlarm();
+  assert.equal(alarm,Date.now()+1000);
+  await voice.sendCallNotice();
+  elapsed=900;
+  voice.recording={};
+  await voice.sendCallNotice();
+  await voice.scheduleAlarm();
+  assert.equal(alarm,Date.now()+30000);
+  voice.recording=null;
+  voice.lastSpeechAt=Date.now();
+  await voice.sendCallNotice();
+  await voice.scheduleAlarm();
+  assert(alarm>Date.now() && alarm<Date.now()+30000);
+  voice.lastSpeechAt=0;
+  assert.equal(reads,0);
+  await voice.sendCallNotice();
+  assert.match(speech[0],/15 minutes.*\$1\.94/);
+  voice.liveSessionId="B";
+  await voice.sendCallNotice();
+  for(elapsed of [1800,2700,3300,3600]) await voice.sendCallNotice();
+  assert.deepEqual(events,[15,30,45,55]);
+  assert.equal(reads,4);
+  assert.doesNotMatch(speech[0],/Agent/);
+  assert.match(speech[1],/Agent inference reported during this call: less than a cent/);
+  assert.match(speech[2],/Agent inference reported during this call: about \$2\.56/);
+  assert.match(speech[3],/55 minutes.*unavailable.*5 minutes.*call back/);
+  voice.lastNoticeMinute=0;
+  elapsed=3310;
+  const pending=voice.sendCallNotice();
+  voice.liveSessionId="C";
+  await pending;
+  assert.equal(speech.length,4);
+  await voice.sendCallNotice();
+  assert.equal(events.at(-1),55);
+  assert.equal(events.length,5);
+  // A deferred notice crosses the final milestone while reading the ledger.
+  voice.lastNoticeMinute=30;
+  elapsed=3299;
+  const deferred=voice.sendCallNotice();
+  elapsed=3300;
+  await deferred;
+  await voice.sendCallNotice();
+  assert.equal(events.length,6);
+  assert.equal(events.at(-1),55);
+  assert.match(speech.at(-1),/55 minutes.*5 minutes/);
+  voice.lastNoticeMinute=0;
+  elapsed=900;
+  const interrupted=voice.sendCallNotice();
+  voice.lastSpeechAt=Date.now();
+  await interrupted;
+  assert.equal(events.length,6);
+});
 
 test("prewarm, incremental Handoff, lost stream after a tool, HTTP replay and new socket", async t => {
   const {voice} = fixture();
@@ -134,6 +280,18 @@ test("media survives follow-ups and reconstruction without entering durable hist
   }
   assert(!saved.join("").includes("base64"));
   assert(!JSON.stringify(voice.orchestratorRequestBody(voice.orchestratorContext,{tool_choice:"none"})).includes("base64"));
+  // Several later exchanges would have rotated the receipt out of a window
+  // of three recent breakpoints. Replacing the image still needs that prefix.
+  const attachment=voice.media;
+  const original=requests[1].input.find(x=>x.type==="function_call_output");
+  for(let i=0;i<5;i++) voice.orchestratorContext.push({role:"user",content:`detail ${i}`});
+  voice.media=undefined;
+  const rebuilt=voice.orchestratorRequestBody(voice.orchestratorContext);
+  assert.deepEqual(rebuilt.input.find(x=>x.type==="function_call_output"),original);
+  assert.equal(original.output[0].prompt_cache_breakpoint.mode,"explicit");
+  assert.equal(typeof attachment.anchor.output,"string");
+  assert(!JSON.stringify(rebuilt.input).includes("base64"));
+  voice.media=attachment;
   voice.orchestratorContext=[{role:"user",content:"after compaction"}];
   await voice.orchestratorModel();
   assert(!JSON.stringify(requests.at(-1)).includes("base64"));
@@ -144,7 +302,7 @@ test("video reads are scoped to one Workspace reference and replayed only in liv
   const {voice}=fixture();
   const requests=[],saved=[];
   let decoded=0;
-  Object.assign(voice,{env:{},sessions:new Map(),orchestratorWake:true,orchestratorQueue:["describe clip.mp4"],
+  Object.assign(voice,{env:{ORCHESTRATOR_MODEL:"gpt-6.3-astra"},sessions:new Map(),orchestratorWake:true,orchestratorQueue:["describe clip.mp4"],
     orchestratorContext:[],sandboxId:"mine",requireSandbox:async()=>{},mentionsKnownPhone:async()=>false,
     workspaceFileInfo:async path=>({path:"/home/daytona/"+path,size:900}),realWorkspacePath:async path=>path,
     toolbox:async()=>({toolbox:"box",headers:{}}),recordSpend:async()=>{},trimOrchestratorContext:async()=>{},

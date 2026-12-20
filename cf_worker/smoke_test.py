@@ -381,6 +381,7 @@ def run_tests(
     require(
         status == 200
         and '<Dial action="/voice/after-live"' in body
+        and 'timeLimit="' in body
         and "sip:proj_test@sip.api.openai.com;transport=tls;secure=true" in body
         and "x-dogwalk-context=" in body
         and "wake" not in body
@@ -389,6 +390,20 @@ def run_tests(
     )
     if mock_daytona:
         assert DaytonaMock.searches == DaytonaMock.create_count == DaytonaMock.preview_reads == 0
+        # Recovery may replace a SIP leg, but never restarts the telephone clock.
+        clock = {"From": TEST_PHONE, "CallSid": "CA_CLOCK"}
+        post(base_url, "/voice", clock, token)
+        d1_local("UPDATE voice_calls SET started_at=unixepoch()-3300 WHERE call_sid='CA_CLOCK'")
+        _, dial = post(base_url, "/voice", clock, token)
+        assert 0 < int(dial.split('timeLimit="')[1].split('"')[0]) <= 300
+        d1_local("UPDATE voice_calls SET started_at=unixepoch()-3592 WHERE call_sid='CA_CLOCK'")
+        _, end = post(base_url, "/voice/after-live", clock, token)
+        assert "one-hour limit" in end and "<Gather" not in end
+        d1_local("UPDATE voice_calls SET started_at=unixepoch()-3601 WHERE call_sid='CA_CLOCK'")
+        for path in ["/voice/after-live", "/voice/recovery", "/voice/recovery/confirm", "/voice"]:
+            _, end = post(base_url, path, {**clock, "Digits": "3"}, token)
+            assert "one-hour limit" in end and "<Hangup" in end and "<Dial" not in end, path
+        d1_local("UPDATE voice_calls SET ended_at=unixepoch() WHERE call_sid='CA_CLOCK'")
         assert "starting" in request_workspace(base_url, token, TEST_PHONE, "CA_TEST2")
         require(
             DaytonaMock.create_count == 1,

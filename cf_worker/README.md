@@ -73,15 +73,29 @@ how much of the budget is used once the month passes 75%; and a refused accept n
 or the credit balance. Apply `migrations/2026-11-18-spend.sql` remotely before deploying; it
 carries in the $58.45 the Platform showed for November before the ledger existed.
 
-Ask “What has this call cost so far?” or “How much of that was Astra?”
+Ask “What has this call cost so far?” or “How much of that was orchestration?”
 `current_call_cost` scopes the query to the attached Call SID. It sums recorded
 Orchestrator charges across models including prewarm, estimates GPT-Live from attached time with a
 floor of reported usage per leg, and adds a Twilio estimate. Assumptions:
 [US local inbound](https://www.twilio.com/en-us/voice/pricing/us) $0.0085 per
 minute plus $0.004 per SIP minute, [rounded up per leg](https://help.twilio.com/articles/223132307).
-No taxes, number rental, web services, Sandbox or Agent charges. The snapshot
-precedes the spoken answer. Keep this separate from the operator's spend ledger.
+This is `total_usd`. Ask “How much have the Agents spent?” for `agent_inference_usd`,
+the sum of `sandbox_agents` deltas attributed to this call. Updates can lag.
+`combined_usd` adds the two. Scheduled notices mention Agent inference separately
+when positive. All estimates exclude taxes, number rental, web services and
+Sandbox hosting. The snapshot precedes the spoken answer.
 Run `node --experimental-strip-types spend_test.ts` for the SQL and billing tests.
+
+The VoiceSession alarm schedules the same estimate at 15, 30, 45 and 55
+minutes from `voice_calls.started_at`. It sends a short spoken update through
+the Frontend, queues `call_notice` without waking the Orchestrator and records
+`voice.call_notice` for diagnostics. The Durable Object stores the latest notice
+minute with its Call SID for recovery. It prefers a pause for up to 30 seconds
+and defers during recording, playback and menus. Only the latest due notice is sent.
+The last includes the remaining time and how to continue. On each dial,
+Twilio's `timeLimit` is the time left in the original hour. SIP setup and the
+closing TwiML message can add a few seconds. At expiry, recovery ends with a
+spoken explanation; a new telephone call gets its own hour.
 
 `DOGWALK_IDENTITY_SECRET` signs SIP context. Rotation invalidates in-flight
 context. Provider labels use the random User identity stored in D1.
@@ -387,7 +401,7 @@ default speech eagerness (`medium`). Both 1.2 and 1.1 use the same
 [plain-language delegation policy](https://developers.openai.com/api/docs/guides/live-prompting).
 The Session Orchestrator
 runs inside the Durable Object as a Responses API tool loop on
-`ORCHESTRATOR_MODEL` (default `gpt-6.3-astra`, `low` reasoning effort). It reads the
+`ORCHESTRATOR_MODEL` (default `gpt-6.2-sol`, `low` reasoning effort). It reads the
 call transcript up to each delegation's offset (each transcript delta once, with
 no wait: GPT-Live sends them before the delegation), plus a Continuation
 (`[continued <id>]`) when the caller keeps talking past the offset and no new
@@ -459,7 +473,8 @@ Responses requests and gateway reads using local mocks.
 
 ### Selecting the Session Orchestrator
 
-Change `ORCHESTRATOR_MODEL` in `wrangler.toml` and redeploy. The Worker and
+The catalog default is GPT-6.2 Sol. To override it, set `ORCHESTRATOR_MODEL`
+in `wrangler.toml` and redeploy. The Worker and
 `deploy.py` validate OpenAI IDs and reasoning effort against
 `src/orchestrator_models.json`. The catalog records the subset Dogwalk supports.
 The Voice Frontend and Agent configuration are independent.
@@ -495,8 +510,11 @@ and `purpose: prewarm` in spend. A cold write costs 1.25 times normal input
 at the default 30-minute lifetime, even if no Handoff follows.
 
 One explicit breakpoint stays on the fixed developer message on every request.
-Three more on retained user messages and tool outputs let the next step reuse the conversation even
-as Current Activity changes. Check `orchestrator.model`:
+Of the other three, keep one on the history boundary from the last full send,
+before accumulated Activity snapshots diverge from local history. Preserve
+the media receipt before transient evidence when present. Fill remaining
+slots from the newest user messages and completed tool batches. A new full
+send advances the recovery boundary. Check `orchestrator.model`:
 cached tokens should grow with history and writes should cover recent additions.
 An `unavailable` comparison alone says nothing about reuse.
 
@@ -508,10 +526,17 @@ until reconstruction. They are absent from local history. Rebuild from local
 items after 16,000 accumulated Activity characters, a changed prefix, or the
 loss of all sessions. Call cleanup closes the socket.
 
+In workerd an upgrade's fetch signal remains attached to the accepted socket.
+Forward the deadline through the handshake only. Each exchange enforces its
+own deadline. Regression tests: `node --test voice_races_test.mjs` uses
+loopback upgrades to check both connection reuse and stalled requests.
+
 If prewarm is still running, the first step can go directly over HTTPS.
 On a broken stream, retry the model with complete local input over HTTPS,
 then open a fresh socket next step. Only completed responses dispatch tools.
 Check `transport`, `continued`, `sent_items` and `fallback` on `orchestrator.model`.
+`rebuild` distinguishes `initial`, `activity_limit`, `activity_removed` and
+`prefix_changed`. `after_prewarm` marks the first continuation of a warm prefix.
 `reconnect` records a closed socket observed before sending; `socket` on
 fallback describes an interrupted request. Both include available close code,
 stage, state and milliseconds since the previous response.
@@ -537,26 +562,30 @@ starts compacted. The context backstop stays a synchronous mechanical cut at
 150,000 input tokens: it writes no Memory and needs no model, and a cut past a
 running compaction's anchor leaves that compaction nothing to cut.
 
-[Astra's model card](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
-lists a 1,050,000-token window, 922,000 maximum input and 128,000 maximum output.
-Dogwalk keeps its smaller 150,000-token backstop and 30,000-token hangup compaction
+Dogwalk keeps a 150,000-token backstop and 30,000-token hangup compaction
 threshold. Replay encrypted reasoning items with `store: false`. Leave
 [`reasoning.context`](https://developers.openai.com/api/docs/guides/reasoning)
 at the model default: the guide explicitly lists `all_turns` for Sol and GPT-5.6,
 without confirming that override for Astra.
 Standard text rates per million tokens (input, cached, 30-minute write, 12-hour
-write, output) are $8/$0.40/$10/$20/$40. Above 272,000 input tokens the
+write, output) are $2/$0.10/$2.50/$5/$10 for GPT-6.2 Sol and
+$8/$0.40/$10/$20/$40 for GPT-6.3 Astra. Above 272,000 input tokens the
 [long-context rates](https://developers.openai.com/api/docs/pricing) apply to
-the entire request: $16/$0.80/$20/$40/$60. These rates cover Orchestrator,
+the entire request: double input rates and 1.5 times output. These rates cover Orchestrator,
 Memory and greeting requests. Agent costs come from OpenCode separately.
 
-Voice Agent Skills live in `voice_agent_skills/*.md`: frontmatter `name` and
-`description` (the trigger), an Orchestrator body, and an optional
-`## Voice Frontend guidance` section pushed through `session.instructions.append`
-when the skill loads. The index is inlined in the Orchestrator prompt; bodies
-load through `load_voice_agent_skill`. Add a skill by writing the file and
-registering it in `src/voice_agent_skills.ts`. `platform-self-knowledge` embeds
-`DOMAIN.md` and `PSTN_CLOUDFLARE.md` at build time.
+The **Orchestrator Manual** lives in `voice_agent_skills/`. Keep general
+judgment in fixed instructions. Register each Voice Agent Skill in
+`src/voice_agent_skills.ts`: only frontmatter `name` and `description` (the
+trigger) enter the index. `motion-perception` appears only with video support.
+`load_voice_agent_skill` returns the procedure and any reference headings.
+An optional final `## Voice Frontend guidance` section goes separately through
+`session.instructions.append`; scope it to the topic because it persists for
+the call. `read_voice_agent_skill_reference` reads one heading and its children.
+References are bundled at build time: `DOMAIN.md` and `PSTN_CLOUDFLARE.md`
+for self-knowledge, `whiteboard-reference.md` for components and examples.
+Run `node --test voice_agent_skills_test.mjs` from `cf_worker/` to check the
+bundled Manual against the supported profiles.
 
 Audio goes to the caller as GPT-Live output fixtures. There are no event
 sounds: an event reaches the caller as speech, from the Orchestrator it wakes,
@@ -770,7 +799,7 @@ before reaching the image checks). No production deploy or live-call test was do
 openui-lang board on a Display: diagrams, tables, charts, forms, per-item
 decisions such as before/after edit review, Workspace images and Documents, and
 Access Elements. The page parses and renders it (`src/pair_page.ts`; the dialect
-and examples are in `voice_agent_skills/whiteboard.md`) and answers with
+and examples are in `voice_agent_skills/whiteboard-reference.md`) and answers with
 `board_answer`, accepted once per board, which reaches the Orchestrator as a
 `whiteboard_answer` harness event. A
 board the page cannot render returns `whiteboard_error`. The last five boards per
