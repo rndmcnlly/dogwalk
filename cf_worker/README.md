@@ -401,7 +401,7 @@ the offset by the returned length. Only return relevant excerpts to the model.
 No lookup requires the Agent Gateway. `node turn_history_test.mjs` in `cf_worker/`
 reconstructs a VoiceSession and runs real Code Mode RPC without a Sandbox.
 
-**Current Activity.** Each Responses step gets one request-local snapshot of up
+**Current Activity.** Each Orchestrator step gets one fresh snapshot of up
 to eight attached sessions (Followed first, then running). `omitted` counts
 the rest. Inspection can supply more detail locally. Following controls
 narration. Events alone never stream this snapshot to the Voice Frontend.
@@ -425,30 +425,35 @@ Responses requests and gateway reads using local mocks.
 
 On OpenAI GPT-6.3 Astra, fixed instructions lead `input` as a developer
 message. [Top-level instructions](https://developers.openai.com/api/docs/guides/prompt-caching)
-would be billed fresh after the conversation. Explicit breakpoints on retained
-user messages and tool outputs let the next step reuse the conversation even
-as the request-only Current Activity changes. Check `orchestrator.model`:
+would be billed fresh after the conversation. On `/prepare`, the Durable Object
+sends `prompt_cache_options: {mode:"explicit", prewarm:true}` with `store:false`
+to OpenAI in the background, once per call on that object. Only the fixed
+developer message and tools go into this request. No Memory, speech, Activity
+or other personal context is needed. The first inference never waits on it.
+Check `orchestrator.prewarm` or `orchestrator.prewarm.failed` in Call Activity,
+and `purpose: prewarm` in spend. A cold write costs 1.25 times normal input
+at the default 30-minute lifetime, even if no Handoff follows.
+
+One explicit breakpoint stays on the fixed developer message on every request.
+Three more on retained user messages and tool outputs let the next step reuse the conversation even
+as Current Activity changes. Check `orchestrator.model`:
 cached tokens should grow with history and writes should cover recent additions.
 An `unavailable` comparison alone says nothing about reuse.
 
-The two requests below show rendered order for a step ending in a Handoff.
-The second request retains the first Handoff and adds the result and next
-Handoff. The same rule applies to a step ending in tool results.
+**Responses WebSocket.** OpenAI Astra uses one sequential stream, beginning
+with prewarm. Each `response.create` repeats settings and tools, sends
+`previous_response_id` and adds only new input items, including the latest
+Activity. `store:false` throughout. Old snapshots remain visible on that stream
+until reconstruction. They are absent from local history. Rebuild from local
+items after 16,000 accumulated Activity characters, a changed prefix, or the
+loss of all sessions. Call cleanup closes the socket.
 
-```mermaid
-flowchart TB
-  subgraph old["Before: the implicit breakpoint includes a temporary observation"]
-    direction LR
-    A["Tools, Memory, history"] --> B["Activity 1"] --> C["Handoff 1<br/>implicit write"] --> D["Fixed instructions<br/>billed fresh"]
-    A --> E["Handoff 1<br/>Activity 1 gone"] --> F["Result, Activity 2,<br/>Handoff 2"] --> G["Fixed instructions<br/>billed fresh"]
-  end
-  subgraph fixed["After: only retained content is marked"]
-    direction LR
-    H["Tools, fixed instructions,<br/>Memory, history"] --> I["Handoff 1<br/>explicit write"]
-    I --> J["Activity 1<br/>expires"]
-    I --> K["Result, Handoff 2<br/>next explicit write"] --> L["Activity 2<br/>expires"]
-  end
-```
+If prewarm is still running, the first step can go directly over HTTPS.
+On a broken stream, retry the model with complete local input over HTTPS,
+then open a fresh socket next step. Only completed responses dispatch tools.
+Check `transport`, `continued`, `sent_items` and `fallback` on `orchestrator.model`.
+An interrupted generation can incur unreported provider charges. The Opening,
+Memory writer and other providers continue to use independent HTTPS requests.
 
 `compact_context` (optional `focus`, at most 500 characters) returns at once: it
 appends a neutral commentary telling the caller the Voice Agent is tidying its

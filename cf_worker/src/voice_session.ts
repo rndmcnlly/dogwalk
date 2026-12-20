@@ -6,6 +6,7 @@ import { runWalker } from "./walker_runtime";
 import { checkText, IMPORT_LIMIT, LIST_SCRIPT, PersonalFiles, TEXT_LIMIT, transferName, transferScript } from "./walker_files";
 import { CurrentActivity } from "./current_activity";
 import { TurnHistories } from "./turn_history";
+import { ResponsesSocket, type ModelResponse } from "./responses_socket";
 import { CallWatches } from "./walker_watches";
 import { VOICE_AGENT_SKILL_INDEX, voiceAgentSkill, voiceAgentSkillReference } from "./voice_agent_skills";
 import {
@@ -1259,6 +1260,7 @@ export class VoiceSession {
     this.callSid = callSid;
     await this.bindSandbox(incomingSandboxId);
     if (url.pathname === "/prepare") {
+      this.prewarmOrchestrator(callSid, incomingLiveSessionId);
       // Reconnect a dropped leg of a call that already requested the Workspace.
       if (this.sandboxCallSid === this.callSid) this.ensureAgent();
       return Response.json(this.voiceContextSnapshot());
@@ -1589,6 +1591,8 @@ export class VoiceSession {
       await this.queueGrantRevocations(tx, null);
     });
     this.live?.close(4001, "access withdrawn");
+    this.responses?.close();
+    this.responses = undefined;
     this.live = null;
     if (id) {
       const base = (this.env.OPENAI_LIVE_API_BASE ?? "https://api.openai.com/v1/live").replace(/\/$/, "");
@@ -3638,28 +3642,47 @@ export class VoiceSession {
     // documents the client ID for support correlation only: no provider is known to continue
     // our trace or return spans, so these are correlation keys, not distributed tracing.
     const openAi = isOpenAiHost(endpoint.host);
-    const response = await fetch(`${endpoint.base}/responses`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${this.env.ORCHESTRATOR_API_KEY}`,
-        "content-type": "application/json",
-        "x-client-request-id": requestId,
-        ...(context ? { traceparent: formatTraceparent(context) } : {}),
-      },
-      // Each step asks OpenAI to explain a cache miss against the previous one, at no cost (#58).
-      body: JSON.stringify(this.orchestratorRequestBody(this.orchestratorContext,
-        openAi && this.lastResponseId ? { prompt_cache_options: { comparison_response_id: this.lastResponseId } } : {},
-        this.sessions.size ? this.activitySnapshot() : undefined)),
-      signal: AbortSignal.timeout(60_000),
-    });
-    const providerRequestId = correlationId(response.headers.get("x-request-id"));
-    this.timing("model.headers", { request_id: requestId, status: response.status, ms: Date.now() - started,
-      ...(providerRequestId ? { provider_request_id: providerRequestId } : {}), ...span }, Date.now(), scope);
-    if (!response.ok) {
-      throw Object.assign(new Error(`Orchestrator model ${response.status}: ${(await response.text()).slice(0, 200)}`), { status: response.status });
+    const activity = this.sessions.size ? this.activitySnapshot() : undefined;
+    const socket = this.responsesFor(endpoint);
+    let body: ModelResponse | undefined;
+    let transport: Record<string, unknown> = { transport: "https" };
+    if (socket && !socket.busy) {
+      try {
+        const reply = await socket.request(this.orchestratorRequestBody(this.orchestratorContext, {}, activity),
+          this.orchestratorContext, this.memory, activity);
+        body = reply.result;
+        transport = { transport: "websocket", continued: reply.continued, sent_items: reply.sent };
+      } catch (error) {
+        if (this.responses === socket) this.responses = undefined;
+        if (!this.liveAttached || this.liveSessionId !== scope.liveSessionId || this.revoked ||
+            ["TimeoutError", "rate_limit_exceeded", "insufficient_quota"].includes(modelErrorType(error))) throw error;
+        // No streamed tool call is dispatched until response.completed. Replay
+        // only model input, including answers to every already executed tool.
+        transport.fallback = modelErrorType(error);
+      }
     }
-    const body = await response.json<{ id?: unknown; model?: unknown; output?: unknown[]; usage?: Record<string, unknown>;
-      prompt_cache_diagnostics?: unknown }>();
+    if (!body) {
+      const response = await fetch(`${endpoint.base}/responses`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${this.env.ORCHESTRATOR_API_KEY}`,
+          "content-type": "application/json",
+          "x-client-request-id": requestId,
+          ...(context ? { traceparent: formatTraceparent(context) } : {}),
+        },
+        body: JSON.stringify(this.orchestratorRequestBody(this.orchestratorContext,
+          openAi && this.lastResponseId ? { prompt_cache_options: { comparison_response_id: this.lastResponseId } } : {},
+          activity)),
+        signal: AbortSignal.timeout(60_000),
+      });
+      const providerRequestId = correlationId(response.headers.get("x-request-id"));
+      this.timing("model.headers", { request_id: requestId, status: response.status, ms: Date.now() - started,
+        ...(providerRequestId ? { provider_request_id: providerRequestId } : {}), ...span }, Date.now(), scope);
+      if (!response.ok) {
+        throw Object.assign(new Error(`Orchestrator model ${response.status}: ${(await response.text()).slice(0, 200)}`), { status: response.status });
+      }
+      body = await response.json<ModelResponse>();
+    }
     // Response metadata only: identifiers, the served model, token counts, and the cache
     // diagnosis, never content.
     const responseId = correlationId(body.id), responseModel = modelName(body.model);
@@ -3672,7 +3695,7 @@ export class VoiceSession {
       ...(usage ? { usage } : {}), ...(cache ? { prompt_cache: cache } : {}),
       tool_call_ids: (body.output ?? []).filter((item: any) => item.type === "function_call").map((item: any) => item.call_id) }, Date.now(), scope);
     const usd = tokenCost(endpoint.model, usage);
-    await this.record("orchestrator.model", { request_id: requestId, started_ms: started, ms: Date.now() - started,
+    await this.record("orchestrator.model", { request_id: requestId, started_ms: started, ms: Date.now() - started, ...transport,
       usage, ...(usd !== null ? { usd } : {}), ...(cache ? { prompt_cache: cache } : {}) }, scope);
     await this.recordSpend("orchestrator", usd, scope.callSid, { purpose: "step", model: endpoint.model });
     const inputTokens = Number(body.usage?.input_tokens);
@@ -3683,18 +3706,58 @@ export class VoiceSession {
     return body.output ?? [];
   }
 
+  private responses?: ResponsesSocket;
+  private responsesFor(endpoint: OrchestratorEndpoint) {
+    if (!this.env.ORCHESTRATOR_API_KEY || !isOpenAiHost(endpoint.host) ||
+        !endpoint.model.startsWith("gpt-6.3-astra")) return;
+    return this.responses ??= new ResponsesSocket(`${endpoint.base}/responses`, this.env.ORCHESTRATOR_API_KEY);
+  }
+
+  // Warm only the shared instructions and tools while GPT-Live is accepting
+  // the call. Never enqueue a model step or wait for the cache to be ready.
+  private prewarmCallSid: string | null = null;
+  private prewarmOrchestrator(callSid: string, liveSessionId: string): void {
+    const endpoint = orchestratorEndpoint(this.env);
+    if (this.prewarmCallSid === callSid) return;
+    this.responses?.close();
+    this.responses = undefined;
+    const socket = this.responsesFor(endpoint);
+    if (!socket) return;
+    this.prewarmCallSid = callSid;
+    const scope = { callSid, liveSessionId };
+    const started = Date.now();
+    const sandboxId = this.sandboxId;
+    this.state.waitUntil((async () => {
+      try {
+        const { result: body } = await socket.request(this.orchestratorRequestBody([],
+          { prompt_cache_options: { prewarm: true } }), [], null, undefined, true);
+        const usage = responseUsage(body.usage);
+        const usd = tokenCost(endpoint.model, usage);
+        const ok = body.status === "completed" && !body.output?.length;
+        await this.record(ok ? "orchestrator.prewarm" : "orchestrator.prewarm.failed",
+          { ms: Date.now() - started, usage, usd }, scope);
+        if (usd !== null) await recordSpend(this.env, { component: "orchestrator", usd, sandboxId, callSid,
+          detail: { purpose: "prewarm", model: endpoint.model } });
+      } catch (error) {
+        if (this.responses === socket) this.responses = undefined;
+        await this.record("orchestrator.prewarm.failed", { error_type: modelErrorType(error), ms: Date.now() - started }, scope);
+      }
+    })());
+  }
+
   // Astra renders top-level instructions AFTER input. Keep static guidance first instead.
-  // Activity expires each step and includes caller-chosen aliases: keep it at user priority.
+  // Only the latest Activity is authoritative. Keep caller-chosen aliases at user priority.
   private orchestratorRequestBody(history: unknown[], options: { tool_choice?: string;
-    prompt_cache_options?: { comparison_response_id: string } } = {}, activity?: string): Record<string, unknown> {
+    prompt_cache_options?: { comparison_response_id?: string; prewarm?: true } } = {}, activity?: string): Record<string, unknown> {
     const endpoint = orchestratorEndpoint(this.env);
     const astra = isOpenAiHost(endpoint.host) && endpoint.model.startsWith("gpt-6.3-astra");
-    const input = [...this.pinnedMemory(), ...history];
+    const input = options.prompt_cache_options?.prewarm ? [] : [...this.pinnedMemory(), ...history];
     if (astra) {
-      input.unshift({ role: "developer", content: ORCHESTRATOR_INSTRUCTIONS });
+      input.unshift({ role: "developer", content: [{ type: "input_text", text: ORCHESTRATOR_INSTRUCTIONS,
+        prompt_cache_breakpoint: { mode: "explicit" } }] });
       // Explicit mode only looks up marked boundaries. Keep earlier marks for reads as
       // the conversation grows. Four writes per request; never mutate stored items.
-      let remaining = 4;
+      let remaining = 3; // one of four reserved for the prewarmed prefix
       for (let i = input.length - 1; i >= 0 && remaining; i--) {
         const item = input[i] as Record<string, unknown>;
         // Parallel calls return together. Only the end of the batch was ever a step boundary.
@@ -5883,6 +5946,8 @@ export class VoiceSession {
     if (this.revoked) return;
     if (this.cleaningUpVoice) return;
     this.cleaningUpVoice = true;
+    this.responses?.close();
+    this.responses = undefined;
     this.web.clear();
     this.callWatches.reset();
     // Approval belongs to this call, never a later call's accept_browser.

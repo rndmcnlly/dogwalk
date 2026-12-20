@@ -24,6 +24,66 @@ function fixture() {
   return {voice,session};
 }
 
+test("prewarm, incremental Handoff, lost stream after a tool, HTTP replay and new socket", async t => {
+  const {voice} = fixture();
+  const frames = [], posts = [], actions = [], records = [];
+  let warming;
+  Object.assign(voice,{
+    env:{ORCHESTRATOR_API_KEY:"fake"}, state:{waitUntil(p){warming=p},storage:{async put(){}}},
+    sessions:new Map(), memory:{text:"private"}, orchestratorContext:[], orchestratorWake:true,
+    orchestratorQueue:["[handoff one]\nCaller: Save a note"], trimOrchestratorContext:async()=>{},
+    record:async (event,detail)=>records.push({event,detail}),
+    async executeOrchestratorTool(call){actions.push(call.name);return {ok:true,id:"saved"}},
+  });
+  const tool={type:"function_call",name:"execute",call_id:"first",arguments:"{}"};
+  class Socket extends EventTarget {
+    readyState=WebSocket.OPEN;
+    accept(){}
+    close(){this.readyState=WebSocket.CLOSED}
+    send(text){
+      frames.push(JSON.parse(text));
+      if(frames.length===3){
+        this.dispatchEvent(new MessageEvent("message",{data:JSON.stringify({type:"response.output_item.done",item:tool})}));
+        this.dispatchEvent(new Event("close"));
+        return;
+      }
+      const response={id:"resp_"+frames.length,status:"completed",output:frames.length===2?[tool]:[]};
+      this.dispatchEvent(new MessageEvent("message",{data:JSON.stringify({type:"response.completed",response})}));
+    }
+  }
+  t.mock.method(globalThis,"fetch",async (_,init)=>{
+    if(init.headers.Upgrade)return {webSocket:new Socket()};
+    posts.push(JSON.parse(init.body));
+    return Response.json({id:"http",output:[]});
+  });
+  voice.prewarmOrchestrator("call","A");
+  voice.prewarmOrchestrator("call","A");
+  await warming;
+  assert.equal(records[0].event,"orchestrator.prewarm");
+  await voice.runOrchestrator();
+  assert.deepEqual(actions,["execute"]);
+  assert.equal(frames.length,3);
+  assert.equal(frames[0].prompt_cache_options.prewarm,true);
+  assert.equal(frames[0].input.length,1);
+  assert.equal(frames[1].previous_response_id,"resp_1");
+  assert.equal(frames[1].input[0].content,"[memory] private");
+  assert.equal(frames[2].previous_response_id,"resp_2");
+  assert.equal(frames[2].input.length,1);
+  assert.equal(posts.length,1);
+  assert.deepEqual(posts[0].input.at(-1),frames[2].input[0]);
+  assert.match(JSON.stringify(posts[0].input.at(-1)),/saved/);
+  assert.equal(posts[0].previous_response_id,undefined);
+  await voice.orchestratorModel();
+  assert.deepEqual(frames[3].input,posts[0].input);
+  assert.equal(frames[3].previous_response_id,undefined);
+  voice.memory={text:"rewritten"};
+  voice.orchestratorContext=[{role:"user",content:"new"}];
+  await voice.orchestratorModel();
+  assert.equal(frames[4].previous_response_id,undefined);
+  assert.equal(frames[4].input[1].content,"[memory] rewritten");
+  assert(frames.every(frame=>frame.store===false));
+});
+
 test("a long gap follows its next word across cuts and splits same-speaker speech once", () => {
   const {voice} = fixture();
   Object.assign(voice,{transcript:[],scheduleTranscriptSave() {}});

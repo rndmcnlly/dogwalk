@@ -26,7 +26,15 @@ test("production Responses defaults use Astra low and its supported default reas
   assert(body.include.includes("reasoning.encrypted_content"));
   assert(!("instructions" in body));
   assert.equal(body.input[0].role, "developer");
-  assert.equal(body.input[0].content, "test");
+  assert.equal(body.input[0].content[0].text, "test");
+  assert.equal(body.input[0].content[0].prompt_cache_breakpoint.mode, "explicit");
+  const warm = worker.orchestratorRequestBody([], {prompt_cache_options:{prewarm:true}});
+  assert.equal(warm.prompt_cache_options.prewarm, true);
+  assert.equal(warm.prompt_cache_options.mode, "explicit");
+  assert.equal(warm.store, false);
+  assert.deepEqual(warm.input,body.input.slice(0,1));
+  assert.equal(warm.tools,body.tools);
+  assert(!("prewarm" in body.prompt_cache_options));
   assert.equal(body.input[1].content, "memory");
   assert.equal(body.input[2].content[0].prompt_cache_breakpoint.mode, "explicit");
   assert.equal(body.input.at(-1).role, "user");
