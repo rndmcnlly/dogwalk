@@ -19,7 +19,7 @@ Phone
   -> Twilio PSTN and deterministic access TwiML
   -> OpenAI GPT-Live over secure SIP (Voice Frontend: speech, no tools)
        -> sideband WebSocket to User-keyed VoiceSession Durable Object
-            -> Session Orchestrator (Responses API tool loop, gpt-6.3-astra, low reasoning effort)
+            -> Session Orchestrator (Responses API tool loop, gpt-6.2-sol by default, low reasoning effort)
             -> Code Mode: private Worker, Notebook and personal files, history, web and Watches
             -> on demand: HTTP (/api/*) and an event WebSocket (/events) through Daytona preview proxy
             -> sandbox_agent_gateway.py
@@ -68,9 +68,9 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
   `store: false`. The alarm sends cumulative call cost and elapsed time to
   the Voice Frontend at 15, 30, 45 and 55 minutes, with a five-minute warning
   at the last notice. Live media attachments are separate from persisted context.
-- Sends requested images, documents and audio to Astra for direct discussion.
-  For Workspace video it answers Astra's client-side video reads using FFmpeg
-  in that Sandbox. The User needs only the telephone.
+- Sends requested images and PDFs to the Session Orchestrator for direct discussion.
+  Selecting GPT-6.3 Astra also enables direct audio and Workspace video inspection
+  with client-side video reads using FFmpeg in that Sandbox. The User needs only the telephone.
 - Multiplexes multiple ACP Sessions over one Agent Connection.
 - Persists Alias and Managed Session projections across Voice Calls.
 - Preserves Permission Request choices exactly as supplied by the ACP Agent.

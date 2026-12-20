@@ -276,7 +276,7 @@ test("video reads are scoped to one Workspace reference and replayed only in liv
   const {voice}=fixture();
   const requests=[],saved=[];
   let decoded=0;
-  Object.assign(voice,{env:{},sessions:new Map(),orchestratorWake:true,orchestratorQueue:["describe clip.mp4"],
+  Object.assign(voice,{env:{ORCHESTRATOR_MODEL:"gpt-6.3-astra"},sessions:new Map(),orchestratorWake:true,orchestratorQueue:["describe clip.mp4"],
     orchestratorContext:[],sandboxId:"mine",requireSandbox:async()=>{},mentionsKnownPhone:async()=>false,
     workspaceFileInfo:async path=>({path:"/home/daytona/"+path,size:900}),realWorkspacePath:async path=>path,
     toolbox:async()=>({toolbox:"box",headers:{}}),recordSpend:async()=>{},trimOrchestratorContext:async()=>{},

@@ -1,5 +1,5 @@
 {
-  "defaultModel": "gpt-6.3-astra",
+  "defaultModel": "gpt-6.2-sol",
   "defaultEffort": "low",
   "efforts": ["low", "medium", "high"],
   "openai": {

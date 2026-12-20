@@ -73,7 +73,7 @@ how much of the budget is used once the month passes 75%; and a refused accept n
 or the credit balance. Apply `migrations/2026-11-18-spend.sql` remotely before deploying; it
 carries in the $58.45 the Platform showed for November before the ledger existed.
 
-Ask “What has this call cost so far?” or “How much of that was Astra?”
+Ask “What has this call cost so far?” or “How much of that was orchestration?”
 `current_call_cost` scopes the query to the attached Call SID. It sums recorded
 Orchestrator charges across models including prewarm, estimates GPT-Live from attached time with a
 floor of reported usage per leg, and adds a Twilio estimate. Assumptions:
@@ -397,7 +397,7 @@ default speech eagerness (`medium`). Both 1.2 and 1.1 use the same
 [plain-language delegation policy](https://developers.openai.com/api/docs/guides/live-prompting).
 The Session Orchestrator
 runs inside the Durable Object as a Responses API tool loop on
-`ORCHESTRATOR_MODEL` (default `gpt-6.3-astra`, `low` reasoning effort). It reads the
+`ORCHESTRATOR_MODEL` (default `gpt-6.2-sol`, `low` reasoning effort). It reads the
 call transcript up to each delegation's offset (each transcript delta once, with
 no wait: GPT-Live sends them before the delegation), plus a Continuation
 (`[continued <id>]`) when the caller keeps talking past the offset and no new
@@ -469,7 +469,8 @@ Responses requests and gateway reads using local mocks.
 
 ### Selecting the Session Orchestrator
 
-Change `ORCHESTRATOR_MODEL` in `wrangler.toml` and redeploy. The Worker and
+The catalog default is GPT-6.2 Sol. To override it, set `ORCHESTRATOR_MODEL`
+in `wrangler.toml` and redeploy. The Worker and
 `deploy.py` validate OpenAI IDs and reasoning effort against
 `src/orchestrator_models.json`. The catalog records the subset Dogwalk supports.
 The Voice Frontend and Agent configuration are independent.
@@ -557,17 +558,16 @@ starts compacted. The context backstop stays a synchronous mechanical cut at
 150,000 input tokens: it writes no Memory and needs no model, and a cut past a
 running compaction's anchor leaves that compaction nothing to cut.
 
-[Astra's model card](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
-lists a 1,050,000-token window, 922,000 maximum input and 128,000 maximum output.
-Dogwalk keeps its smaller 150,000-token backstop and 30,000-token hangup compaction
+Dogwalk keeps a 150,000-token backstop and 30,000-token hangup compaction
 threshold. Replay encrypted reasoning items with `store: false`. Leave
 [`reasoning.context`](https://developers.openai.com/api/docs/guides/reasoning)
 at the model default: the guide explicitly lists `all_turns` for Sol and GPT-5.6,
 without confirming that override for Astra.
 Standard text rates per million tokens (input, cached, 30-minute write, 12-hour
-write, output) are $8/$0.40/$10/$20/$40. Above 272,000 input tokens the
+write, output) are $2/$0.10/$2.50/$5/$10 for GPT-6.2 Sol and
+$8/$0.40/$10/$20/$40 for GPT-6.3 Astra. Above 272,000 input tokens the
 [long-context rates](https://developers.openai.com/api/docs/pricing) apply to
-the entire request: $16/$0.80/$20/$40/$60. These rates cover Orchestrator,
+the entire request: double input rates and 1.5 times output. These rates cover Orchestrator,
 Memory and greeting requests. Agent costs come from OpenCode separately.
 
 The **Orchestrator Manual** lives in `voice_agent_skills/`. Keep general
