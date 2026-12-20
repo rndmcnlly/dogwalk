@@ -16,11 +16,12 @@ information.
 
 ```text
 Phone
-  -> Twilio PSTN and deterministic access TwiML (Sandbox start requested, not awaited)
+  -> Twilio PSTN and deterministic access TwiML
   -> OpenAI GPT-Live over secure SIP (Voice Frontend: speech, no tools)
-       -> sideband WebSocket to sandbox-keyed VoiceSession Durable Object
+       -> sideband WebSocket to User-keyed VoiceSession Durable Object
             -> Session Orchestrator (Responses API tool loop, gpt-6.3-astra, low reasoning effort)
-       -> HTTP (/api/*) and an event WebSocket (/events) through Daytona preview proxy
+            -> Code Mode: private Worker, Notebook and personal files, history, web and Watches
+            -> on demand: HTTP (/api/*) and an event WebSocket (/events) through Daytona preview proxy
             -> sandbox_agent_gateway.py
             -> opencode serve --service (the Sandbox's shared OpenCode service)
                  -> many OpenCode sessions
@@ -39,12 +40,10 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
 - Validates signed OpenAI incoming-session webhooks and short-lived SIP call
   correlation capabilities.
 - Resolves signed caller ID through rooted Vouches in D1. Unknown numbers get spoken instructions and hang up before provisioning.
-- Resolves, creates, starts, and reconciles durable Daytona Sandboxes, and
-  dials the caller to the Voice Agent without waiting for the Sandbox to start.
-- Prewarms the Durable Object's Agent Connection as soon as a active call
-  arrives.
+- Dials the caller to the Voice Agent without provisioning or waking Daytona.
+  Resolves and wakes the Sandbox for Workspace operations and unfinished work.
 - Accepts GPT-Live sessions with a bounded state snapshot and routes their
-  sidebands to the Durable Object keyed by Sandbox assignment.
+  sidebands to the Durable Object keyed by User identity.
 - Provides deterministic TwiML recovery when realtime voice is unavailable.
 - Serves the read-only Diagnostics surface, the public landing page, and the
   Paired Browser page (`/pair`); consumes

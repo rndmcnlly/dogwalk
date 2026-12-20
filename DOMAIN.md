@@ -15,7 +15,7 @@ Update this document in the same change that introduces or changes a domain conc
 
 ## Product Definition
 
-Dogwalk is an eyes-free coding-agent client and multi-session coding manager. It gives a User the capability surface of a visual multi-session coding client through hands-free voice, without requiring access to a screen, mouse, or keyboard.
+Dogwalk is an eyes-free personal assistant and Agent Client. A User can investigate a question, browse public sources, compute, take Notes and resume a conversation through an ordinary telephone. The same call can supervise concurrent coding Agents. Only work requiring the Workspace or live Agents needs a Sandbox.
 
 The Voice Agent is the realtime conversational interface through which the User supervises coding work. It translates conversational intent into precise, neutrally named session-manager operations. Coding work is performed by Agents such as OpenCode, not by the Voice Agent.
 
@@ -129,6 +129,26 @@ Its retained conversation is **append-only** between Compactions and backstop cu
 
 **Not:** An Agent, the Session Manager, or a store of record.
 
+### Code Mode
+
+**Context:** Voice Interaction
+
+The Session Orchestrator can write a short TypeScript program against a bounded set of operations. The entire program is checked before execution. Its variables last for one execution. Host calls may suspend the program transparently while the Voice Call continues. Earlier effects can survive a later execution failure. The host determines authority from the live Voice Call, never from types or program arguments.
+
+Prefer direct assistance when the User participates in the inquiry. Delegate independent assignments, work requiring arbitrary software and sustained investigation. A Sandbox operation (for instance transferring a recording) does not itself constitute an Assignment.
+
+### Notebook
+
+**Context:** Voice Interaction
+
+The User's collection of deliberately saved text Notes. The User directs creation, revision and removal by voice. A Note has a title, text, timestamps and a revision. It survives Compaction and Sandbox replacement. It is distinct from Memory (the Orchestrator's briefing) and transcripts (limited evidence of what was said). A history search covers the retained voice sessions, which may span only part of the requested period. A transcript is speech recognition output.
+
+### Watch
+
+**Context:** Voice Interaction
+
+A requested one-shot timer or observation of future Activity for a specific Managed Session during a live connection. A match wakes the Session Orchestrator or requests a fixed spoken cue in a quiet moment. A mention is evidence of a mention only. A Watch cannot grant permission, suppress a mandatory event, or run after disconnect. The User can list and cancel Watches by voice.
+
 ### Memory
 
 **Context:** Voice Interaction
@@ -192,13 +212,15 @@ default and requires an explicit, session-only opt-in to reveal verbose details.
 
 The Session Orchestrator may read the current User's recent Call Activity to explain interruptions, and each call begins with a since-last-call summary (how the previous call ended, including provider errors such as moderation, recovery actions, failed Prompt Turns, and its last words) as context for the Opening.
 
-An active caller talks first: the Voice Call connects to the Voice Agent at once while the Sandbox is started in parallel, and the Agent Connection is established in the background. Until it is ready, Session Management answers inspection and listing from its persisted projection, operations that need the Agent fail fast with a neutral "still starting" error rather than waiting, and the Session Orchestrator keeps conversing and acts on held requests once the connection is ready. Losing the Agent Connection mid-call makes Managed Sessions unavailable but does not end the Voice Call. Only a Sandbox the provider reports broken sends the caller to deterministic recovery before the Voice Agent. A provider ending the voice connection is not a User hanging up, and neither cancels Prompt Turns; Agent work continues without the Agent Connection, and only an Agent Termination or a Sandbox restart or replacement interrupts it. A Voice Call may contain several voice sessions (after a drop, recovery can start another). A voice session ends at the first of the provider's close event or the loss of the control sideband; the Voice Call ends only when the telephony provider reports it complete, and that report also closes out any voice session whose end was never observed. Each voice session's transcript is saved as it grows, so one whose end was never observed (the Durable Object reset mid-call) still files its transcript and last words when the telephony report arrives or the next voice session attaches.
+An active caller connects to the Voice Agent independently of Sandbox availability. Live work or a Workspace request triggers activation. Session Management can list and inspect its persisted projection while disconnected. When the Agent is still starting, the Session Orchestrator continues the conversation and acts on held requests once the connection is ready. A broken Sandbox can be handled through recovery while personal assistance remains available.
+
+A provider ending the voice connection is not a User hanging up, and neither cancels Prompt Turns; Agent work continues without the Agent Connection. A Voice Call may contain several voice sessions (after a drop, recovery can start another). A voice session ends at the first of the provider's close event or the loss of the control sideband; the Voice Call ends only when the telephony provider reports it complete. Each voice session's transcript is saved as it grows, so one whose end was never observed still files its transcript and last words when the telephony report arrives or the next voice session attaches.
 
 ### Opening
 
 **Context:** Voice Interaction
 
-The first words of a Voice Call. Dogwalk states carrier attestation for caller ID as context, then a welcome and a chance to speak. First calls explain number-based access while the Sandbox starts. Returning calls add a prepared greeting, relevant changes and any abnormal ending. Near the monthly budget the caller hears a spending warning. The Session Orchestrator receives the exact words and does not repeat them.
+The first words of a Voice Call. Dogwalk states carrier attestation for caller ID as context, then a welcome and a chance to speak. First calls explain number-based access. Returning calls add a prepared greeting, relevant changes and any abnormal ending. Near the monthly budget the caller hears a spending warning. The Session Orchestrator receives the exact words and does not repeat them.
 
 ### Keypad Conventions
 
@@ -497,7 +519,7 @@ Waveform audio played into a Voice Call: a Workspace file an Agent produced, pla
 
 **Context:** Voice Interaction
 
-The caller's own audio captured during a Voice Call into a Workspace file, such as a voice note, a hummed melody, or a sound for an Agent to work with. Recording follows voicemail conventions: pound saves, star discards, and a length limit or a long silence also ends it. The Voice Frontend hears silence while recording, so it does not answer the caller mid-note. A saved recording is an ordinary Workspace file; what happens to it next is an Assignment like any other.
+The caller's own audio deliberately captured during a Voice Call into a personal file, such as a voice note or a hummed melody. Recording follows voicemail conventions: pound saves, star discards, and a length limit or a long silence also ends it. The Voice Frontend stays quiet while recording. The recording can be replayed directly or copied into the Workspace at the User's request. The copy and original have separate lifetimes.
 
 ### Voice Agent Skill
 

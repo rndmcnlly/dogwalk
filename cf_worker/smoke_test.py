@@ -51,8 +51,15 @@ WORKER_DIR = Path(__file__).resolve().parent
 DAYTONA_MOCK_PORT = PORT_BASE + 3
 
 
+class DaytonaServer(ThreadingHTTPServer):
+    # A diagnostics snapshot requests all assigned Sandboxes concurrently. Python 3.13's
+    # default listen backlog of five is smaller than the reaping fixture alone.
+    request_queue_size = 64
+
+
 class DaytonaMock(BaseHTTPRequestHandler):
     exists = False
+    searches = 0
     detail_reads = 0
     generation = 0
     create_count = 0
@@ -117,6 +124,7 @@ class DaytonaMock(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path.startswith("/api/sandboxes/search?"):
+            DaytonaMock.searches += 1
             self.reply(
                 {"sandboxes": [self.sandbox()] if self.exists else [], "next_cursor": None}
             )
@@ -323,6 +331,13 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def request_workspace(base_url: str, token: str, phone: str, sid: str) -> str:
+    """The signed status command explicitly requests a command inside this caller's Sandbox."""
+    status, body = post(base_url, "/voice/menu", {"From": phone, "CallSid": sid, "SpeechResult": "status"}, token)
+    require(status == 200, f"workspace request failed: {status} {body}")
+    return body
+
+
 def run_tests(
     base_url: str, label: str, token: str, mock_daytona: bool = False
 ) -> int:
@@ -359,8 +374,7 @@ def run_tests(
     status, body = post(base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_TEST1"}, token)
     assert status == 200 and "<Hangup" in body and "<Dial" not in body
 
-    # Talk first: a registered caller is dialed straight to the Voice Agent while the new
-    # Sandbox is still being created; there is no wake-up loop.
+    # An admitted call needs no Daytona requests.
     status, body = post(
         base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_TEST2"}, token
     )
@@ -371,9 +385,11 @@ def run_tests(
         and "x-dogwalk-context=" in body
         and "wake" not in body
         and "<Say" not in body,
-        f"immediate dial while provisioning: {status} {body}",
+        f"immediate dial without provisioning: {status} {body}",
     )
     if mock_daytona:
+        assert DaytonaMock.searches == DaytonaMock.create_count == DaytonaMock.preview_reads == 0
+        assert "starting" in request_workspace(base_url, token, TEST_PHONE, "CA_TEST2")
         require(
             DaytonaMock.create_count == 1,
             "initial sandbox was not created exactly once",
@@ -393,28 +409,23 @@ def run_tests(
             DaytonaMock.last_create_payload.get("secrets") == ["DOGWALK_TEST_AGENT_SECRET"],
             "Agent inference secret was not attached by name",
         )
-        # The prewarm reaches the VoiceSession, which asks Daytona for the Agent Gateway preview URL.
-        deadline = time.time() + 10
-        while DaytonaMock.preview_reads == 0 and time.time() < deadline:
-            time.sleep(0.2)
-        require(DaytonaMock.preview_reads > 0, "prewarm did not reach the VoiceSession")
-
-
-        started = time.monotonic()
+        reads = DaytonaMock.detail_reads
         status, body = post(
             base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_TEST2"}, token
         )
-        elapsed = time.monotonic() - started
         require(status == 200 and "<Dial" in body, f"voice re-entry: {status} {body}")
+        assert DaytonaMock.detail_reads == reads and DaytonaMock.preview_reads == 0
 
 
-        # A stopped Sandbox is started without waiting, through a moment of refusals, and the call is dialed at once.
+        # Only an explicit Workspace request starts a stopped Sandbox, through transient refusals.
         time.sleep(3.1)
         DaytonaMock.force_state = "stopped"
         DaytonaMock.refuse_starts = 2
         status, body = post(
             base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_STOPPED"}, token
         )
+        assert DaytonaMock.start_count == 0 and DaytonaMock.detail_reads == reads
+        assert "starting" in request_workspace(base_url, token, TEST_PHONE, "CA_STOPPED")
         DaytonaMock.force_state = None
         require(
             status == 200 and "<Dial" in body and DaytonaMock.start_count == 1,
@@ -428,6 +439,8 @@ def run_tests(
         status, body = post(
             base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_PAUSING"}, token
         )
+        assert DaytonaMock.pausing_reads == 0
+        request_workspace(base_url, token, TEST_PHONE, "CA_PAUSING")
         deadline = time.time() + 5
         while DaytonaMock.start_count < 2 and time.time() < deadline:
             time.sleep(0.1)
@@ -438,21 +451,24 @@ def run_tests(
         time.sleep(3.1)
         DaytonaMock.run_limits.clear()
         post(base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_RUNNING"}, token)
+        assert not DaytonaMock.run_limits
+        request_workspace(base_url, token, TEST_PHONE, "CA_RUNNING")
         deadline = time.time() + 5
         while not DaytonaMock.run_limits and time.time() < deadline:
             time.sleep(0.1)
         require(DaytonaMock.run_limits == [86400], f"run limit not renewed: {DaytonaMock.run_limits}")
 
-        # A broken Sandbox still goes to deterministic recovery.
+        # A broken Sandbox cannot block voice. A Workspace request reports the failure.
         time.sleep(3.1)
         DaytonaMock.force_state = "failed"
         status, body = post(
             base_url, "/voice", {"From": TEST_PHONE, "CallSid": "CA_BROKEN"}, token
         )
+        assert "could not read workspace status" in request_workspace(base_url, token, TEST_PHONE, "CA_BROKEN")
         DaytonaMock.force_state = None
         require(
-            status == 200 and "Workspace unavailable" in body and "<Dial" not in body,
-            f"broken sandbox did not offer recovery: {status} {body}",
+            status == 200 and "<Dial" in body,
+            f"broken sandbox blocked voice: {status} {body}",
         )
 
     status, body = post(
@@ -507,6 +523,8 @@ def run_tests(
             status == 200 and "<Dial" in body and "sip:proj_test@sip.api.openai.com" in body,
             f"deleted sandbox recovery: {status} {body}",
         )
+        assert DaytonaMock.create_count == 1
+        request_workspace(base_url, token, TEST_PHONE, replacement_call)
         require(
             DaytonaMock.create_count == 2 and DaytonaMock.generation == 2,
             "deleted sandbox was not replaced exactly once",
@@ -899,6 +917,8 @@ def reap_delete_checks(base_url: str, token: str, users: dict[str, int]) -> None
     phone = REAP_USERS["idle"][0]
     status, body = post(base_url, "/voice", {"From": phone, "CallSid": "CA_REAP_NEXT"}, token)
     require(status == 200 and "<Dial" in body, f"reaped User's next call: {status} {body}")
+    assert DaytonaMock.create_count == created
+    request_workspace(base_url, token, phone, "CA_REAP_NEXT")
     fresh = reap_assignments()[users["idle"]]
     require(DaytonaMock.create_count == created + 1 and fresh["provider_id"] == f"mock-sandbox-{DaytonaMock.generation}"
             and fresh["provider_id"] != idle_provider, f"reaped User did not get a fresh Sandbox: {fresh}")
@@ -919,6 +939,8 @@ def reap_pending_call_checks(base_url: str, token: str, users: dict[str, int], r
     created = DaytonaMock.create_count
     status, body = post(base_url, "/voice", {"From": phone, "CallSid": "CA_REAP_WAITING"}, token)
     require(status == 200 and "<Dial" in body, f"call while deletion pending: {status} {body}")
+    assert DaytonaMock.create_count == created
+    request_workspace(base_url, token, phone, "CA_REAP_WAITING")
     assert DaytonaMock.last_create_payload["secrets"] == ["DOGWALK_TEST_GUEST_SECRET"]
     fresh = reap_assignments()[users["waiting"]]
     require(DaytonaMock.create_count == created + 1 and fresh["provider_id"] == f"mock-sandbox-{DaytonaMock.generation}",
@@ -953,8 +975,10 @@ def diagnostics_race_checks(base_url: str, users: dict[str, int]) -> None:
     """A diagnostics refresh that read Sandbox A cannot write A back over an assignment that a
     reap or replacement moved to B while the provider read was in flight."""
     reached, release = threading.Event(), threading.Event()
+    requested = []
 
     def slow_detail(path):
+        requested.append(path)
         if path != "/api/sandboxes/mock-diag-old":
             return None
         reached.set()
@@ -966,7 +990,7 @@ def diagnostics_race_checks(base_url: str, users: dict[str, int]) -> None:
     result: dict = {}
 
     def snapshot():
-        request = urllib.request.Request(base_url + "/admin/api/state",
+        request = urllib.request.Request(base_url + "/admin/api/state?verbose=1",
                                          headers={"authorization": f"Basic {credentials}", "user-agent": "dogwalk-smoke-test/1.0"})
         with urllib.request.urlopen(request, timeout=30) as response:
             result["state"] = json.loads(response.read())
@@ -974,13 +998,19 @@ def diagnostics_race_checks(base_url: str, users: dict[str, int]) -> None:
     reader = threading.Thread(target=snapshot)
     reader.start()
     try:
-        require(reached.wait(15), "diagnostics never read the fixture Sandbox")
+        if not reached.wait(15):
+            rows = result.get("state", {}).get("registrations", [])
+            raise AssertionError(f"diagnostics never read the fixture Sandbox: {requested=}, "
+                                 f"registrations={[(r.get('provider_id'), r.get('error')) for r in rows]}")
         d1_local(f"UPDATE sandbox_assignments SET provider_id = 'mock-diag-new', state = 'creating' WHERE user_id = {users['diag']}")
     finally:
         release.set()
         reader.join(30)
         DaytonaMock.get_hooks.remove(slow_detail)
     require("state" in result, "diagnostics snapshot failed")
+    old = next(r for r in result["state"]["registrations"] if r["user_id"] == users["diag"])
+    require(old["provider_id"] == "mock-diag-old" and old["state"] == "stopped" and not old["error"],
+            f"diagnostics did not finish the stale read cleanly: {old}")
     row = reap_assignments()[users["diag"]]
     require(row["provider_id"] == "mock-diag-new" and row["state"] == "creating",
             f"diagnostics refresh clobbered a replaced assignment: {row}")
@@ -1012,7 +1042,7 @@ def main() -> int:
     DaytonaMock.force_state = None
     DaytonaMock.start_count = 0
     DaytonaMock.preview_reads = 0
-    daytona = ThreadingHTTPServer(("127.0.0.1", DAYTONA_MOCK_PORT), DaytonaMock)
+    daytona = DaytonaServer(("127.0.0.1", DAYTONA_MOCK_PORT), DaytonaMock)
     thread = threading.Thread(target=daytona.serve_forever, daemon=True)
     thread.start()
 
@@ -1052,7 +1082,7 @@ def start_worker(wrangler: str, registry: str, *overrides: str) -> subprocess.Po
     return subprocess.Popen(
         [
             wrangler,
-            "dev", *PERSIST,
+            "dev", "-c", "wrangler.toml", "-c", "wrangler.walker.toml", *PERSIST,
             "--var", "GUEST_AGENT_SECRET:DOGWALK_TEST_GUEST_SECRET",
             "--port",
             str(WORKER_PORT),

@@ -91,6 +91,9 @@ def deploy() -> None:
     # A real CLI call refreshes the personal profile's OAuth bearer before we read it.
     subprocess.run(["cf", "workers", "list", "--profile", "personal"], env=env, capture_output=True, check=True)
     env["CLOUDFLARE_API_TOKEN"] = json.loads(CF_PROFILE.read_text())["oauth_token"]
+    # Install the private Code Mode service before publishing its caller.
+    subprocess.run(["npx", "wrangler", "deploy", "-c", "wrangler.walker.toml"],
+                   cwd=ROOT / "cf_worker", env=env, check=True)
     out = subprocess.run(["npx", "wrangler", "deploy"], cwd=ROOT / "cf_worker", env=env, capture_output=True, text=True)
     version = [line for line in out.stdout.splitlines() if "Current Version ID" in line]
     if out.returncode or not version:

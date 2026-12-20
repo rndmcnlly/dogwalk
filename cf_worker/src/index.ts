@@ -26,11 +26,20 @@ import {
   FALLING_ASLEEP, findSandboxes, getSandbox, renewRunLimit, restartSandbox, startOnceAsleep, startSandbox, toolboxOf,
 } from "./daytona";
 
-import { FRONTEND_INSTRUCTIONS, VOICE, VoiceSession } from "./voice_session";
+import { FRONTEND_INSTRUCTIONS, VOICE, VoiceSession as VoiceSessionBase } from "./voice_session";
 
 import { callSpend, spendSummary } from "./spend";
 
-export { VoiceSession };
+// Inject hosting here so the call implementation need not import the Worker entry point.
+export class VoiceSession extends VoiceSessionBase {
+  constructor(state: DurableObjectState, env: Env) {
+    super(state, env, async (callSid, phone, userId) => {
+      const user = await callUser(env, callSid, phone);
+      if (!user || user.id !== userId) throw new Error("call access ended");
+      return wakeSandbox(env, state, user, phone, callSid);
+    });
+  }
+}
 
 // --- env ----------------------------------------------------------------
 
@@ -1107,7 +1116,7 @@ export default {
     }
 
     if (url.pathname === "/voice/menu" && req.method === "POST") {
-      return handleMenu(req, env);
+      return handleMenu(req, env, ctx);
     }
 
     if (url.pathname === "/voice/status" && req.method === "POST") {
@@ -1161,10 +1170,11 @@ async function handleVoice(req: Request, env: Env, ctx: ExecutionContext): Promi
   if (user) {
     await env.DB.prepare("UPDATE users SET last_seen_at=unixepoch(), home_used_at=unixepoch() WHERE id=?").bind(user.id).run();
     await audit(env, "caller.admitted", from, callSid, { user_id: user.id });
-    // Talk first: the caller reaches the Voice Agent at once while the Sandbox wakes in
-    // parallel. Only a Sandbox the provider reports broken goes to deterministic recovery.
+    // Pairing and diagnostics use the assignment even before the first Workspace request.
+    // Leave provisioning unclaimed so the first tool can claim it immediately.
     try {
-      if ((await wakeSandbox(env, ctx, user, from, callSid)) === "broken") return recoveryMenu("Workspace unavailable. ");
+      await env.DB.prepare(`INSERT OR IGNORE INTO sandbox_assignments (user_id, state, provisioning_started_at)
+        SELECT id, 'unassigned', 0 FROM active_users WHERE id=?`).bind(user.id).run();
       if (!env.OPENAI_PROJECT_ID) throw new Error("OPENAI_PROJECT_ID is not configured");
       const context = await sipContextCapability(env, callSid);
       const sipUri = `sip:${env.OPENAI_PROJECT_ID}@sip.api.openai.com;transport=tls;secure=true?x-dogwalk-context=${encodeURIComponent(context)}`;
@@ -1180,13 +1190,13 @@ async function handleVoice(req: Request, env: Env, ctx: ExecutionContext): Promi
   return twiml(Say("This number has no Dogwalk access. Ask someone with access to vouch for this number, then call again.") + Hangup());
 }
 
-// Start the User's Sandbox if it is stopped and the VoiceSession reaching its Agent, without
-// waiting for either. "broken" when the provider reports the Sandbox unusable.
-async function wakeSandbox(env: Env, ctx: ExecutionContext, user: User, from: string, callSid: string): Promise<"broken" | "ok"> {
+// Request a start on demand. The Agent Connection handles the wait for the service.
+async function wakeSandbox(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: User, from: string, callSid: string): Promise<string> {
   const { assignment, sandbox } = await resolveSandbox(env, user);
+  if (!assignment.provider_id) throw new Error("Sandbox provisioning is pending; try again shortly");
   if (sandbox && BROKEN_STATUSES.includes(sandbox.status)) {
     await audit(env, "sandbox.unavailable", from, callSid, { state: sandbox.status });
-    return "broken";
+    throw new Error("Workspace unavailable. Offer open_recovery_menu.");
   }
   if (sandbox && ASLEEP_STATUSES.includes(sandbox.status)) {
     const started = await startSandbox(env, sandbox.id);
@@ -1201,24 +1211,7 @@ async function wakeSandbox(env: Env, ctx: ExecutionContext, user: User, from: st
     await audit(env, state === "running" ? "sandbox.ready" : "sandbox.waking", from, callSid, { state });
     if (sandbox?.status === "running") ctx.waitUntil(renewRunLimit(env, sandbox.id).catch((error) => console.error("run limit renewal failed", error)));
   }
-  // The VoiceSession starts reaching the Agent while Twilio and GPT-Live set up the call.
-  if (assignment.provider_id) ctx.waitUntil(prewarmVoiceSession(env, user, from, assignment.provider_id));
-  return "ok";
-}
-
-async function prewarmVoiceSession(env: Env, user: User, phone: string, sandboxId: string): Promise<void> {
-  try {
-    const object = env.VOICE_SESSIONS.get(env.VOICE_SESSIONS.idFromName(user.identity_hash));
-    await object.fetch("https://voice-session/prewarm", {
-      method: "POST",
-      headers: {
-        "x-dogwalk-phone": phone, "x-dogwalk-user": String(user.id),
-        "x-dogwalk-sandbox-id": sandboxId, "x-dogwalk-identity": user.identity_hash,
-      },
-    });
-  } catch (error) {
-    console.error("voice session prewarm failed", error);
-  }
+  return assignment.provider_id;
 }
 
 async function handleAfterLive(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -1373,21 +1366,12 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
     return new Response(null, { status: 204 });
   }
 
-  // Any assigned Sandbox will do, started or not: the Durable Object waits for the Agent
-  // in the background while the caller talks.
+  // Voice admission is independent of Daytona availability.
   const user = await callUser(env, context.callSid);
   const caller = await env.DB.prepare("SELECT phone_number FROM voice_calls WHERE call_sid = ?")
     .bind(context.callSid).first<{ phone_number: string }>();
   const assignment = user ? await getAssignment(env, user) : null;
-  if (user && caller && assignment && !assignment.provider_id) {
-    // Another request may have been provisioning when /voice ran; it has had a few seconds.
-    try {
-      assignment.provider_id = (await resolveSandbox(env, user)).assignment.provider_id;
-    } catch (error) {
-      console.error("sandbox resolution at accept failed", error);
-    }
-  }
-  if (!user || !caller || !assignment?.provider_id) {
+  if (!user || !caller || !assignment) {
     await decideLiveCall(env, liveSessionId, "reject", { status_code: 486 });
     return new Response(null, { status: 204 });
   }
@@ -1396,7 +1380,7 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
   const headers = new Headers({
     "x-dogwalk-phone": caller.phone_number,
     "x-dogwalk-user": String(user.id),
-    "x-dogwalk-sandbox-id": assignment.provider_id,
+    ...(assignment.provider_id ? { "x-dogwalk-sandbox-id": assignment.provider_id } : {}),
     "x-dogwalk-call-sid": context.callSid,
     "x-dogwalk-live-session-id": liveSessionId,
     "x-dogwalk-identity": user.identity_hash,
@@ -1634,7 +1618,7 @@ function statusSummary(output: string): string {
   return `Your workspace has been up ${formatDuration(uptime)}. Memory is ${memory} percent used. Disk is ${disk} percent used.`;
 }
 
-async function handleMenu(req: Request, env: Env): Promise<Response> {
+async function handleMenu(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const sig = await twilioSignatureValid(req, env);
   if (!sig.valid) return new Response("forbidden", { status: 403 });
   const form = await req.clone().formData();
@@ -1653,10 +1637,9 @@ async function handleMenu(req: Request, env: Env): Promise<Response> {
   }
   if (command === "status") {
     try {
-      const assignment = await getAssignment(env, user);
-      if (!assignment?.provider_id) return twiml(Redirect("/voice"));
-      const sandbox = await getSandbox(env, assignment.provider_id);
-      if (sandbox.status !== "running") return twiml(Redirect("/voice"));
+      const id = await wakeSandbox(env, ctx, user, from, callSid);
+      const sandbox = await getSandbox(env, id);
+      if (sandbox.status !== "running") return twiml(Say("Your workspace is starting.") + Redirect("/voice"));
       const result = await execute(toolboxOf(env, sandbox), STATUS_COMMAND, 10);
       if (result.exitCode !== 0) throw new Error(`status command exited ${result.exitCode}`);
       const summary = statusSummary(result.result);
