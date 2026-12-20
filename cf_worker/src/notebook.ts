@@ -2,7 +2,7 @@
 // existing forget operation also erases Notes. Compaction never touches them.
 export const NOTE_TYPES = `
 interface Note { id: string; title: string; text: string; created: string; updated: string; revision: number }
-interface Excerpt { role: "caller" | "voice"; text: string; startMs: number; endMs: number }
+interface Excerpt { role: "caller" | "voice"; text: string; startMs: number; endMs: number; silenceBeforeSeconds?: number }
 interface Conversation { ended: string; count: number; preview: string }
 declare const notebook: {
   search(words?: string, offset?: number): Note[]; // 4 at a time, newest first; literal substring, case insensitive
@@ -39,7 +39,7 @@ const history = {
 interface Note {
   id: string; title: string; text: string; created: string; updated: string; revision: number;
 }
-interface Excerpt { role: "caller" | "voice"; text: string; startMs: number; endMs: number }
+interface Excerpt { role: "caller" | "voice"; text: string; startMs: number; endMs: number; silenceBeforeSeconds?: number }
 interface Transcript { ended_at: string; entries: Excerpt[] }
 
 export function field(value: unknown, max: number, optional = false): string {
@@ -55,7 +55,8 @@ function date(value: unknown, fallback: number): number {
   return ms;
 }
 
-const excerpt = ({ role, text, startMs, endMs }: Excerpt) => ({ role, text, startMs, endMs });
+const excerpt = ({ role, text, startMs, endMs, silenceBeforeSeconds }: Excerpt) =>
+  ({ role, text, startMs, endMs, silenceBeforeSeconds });
 
 function offset(value: unknown) {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw Error("Invalid offset");

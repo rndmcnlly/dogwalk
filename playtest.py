@@ -236,13 +236,18 @@ def transcript_lines(conversation: dict, call: dict, items: list) -> tuple[str, 
         for number, session in enumerate(saved, 1):
             if len(saved) > 1:
                 lines.append(f"-- voice session {number}, saved {session.get('ended_at')}")
-            lines += [f"{'Caller' if e.get('role') == 'caller' else 'Voice '}: {str(e.get('text', '')).strip()}"
-                      for e in session.get("entries", [])]
+            for e in session.get("entries", []):
+                if gap := e.get("silenceBeforeSeconds"):
+                    lines.append(f"Silence: {gap}s")
+                lines.append(f"{'Caller' if e.get('role') == 'caller' else 'Voice '}: {str(e.get('text', '')).strip()}")
         return "verbatim", lines
     lines, seen = [], set()
     for item in items:  # reconstruct from Handoff blocks; speech after the last Handoff is lost
         for line in (text_of(item) if item.get("role") == "user" else "").splitlines():
-            if line.startswith(("Caller:", "Voice:")) and line not in seen:
+            if re.fullmatch(r"Silence: \d+s", line):
+                lines.append(line)
+                seen.clear()
+            elif line.startswith(("Caller:", "Voice:")) and line not in seen:
                 seen.add(line)
                 lines.append(line.replace("Voice:", "Voice :", 1))
     return "reconstructed from handoffs", lines

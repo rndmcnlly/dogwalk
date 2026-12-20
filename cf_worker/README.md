@@ -377,6 +377,13 @@ arrive mid-loop are injected before its next model call, so corrections steer
 work in flight. Its context persists in Durable Object storage across calls;
 between calls, events accumulate but the model does not run.
 
+**Transcript gaps.** A gap of at least ten seconds between transcript deltas
+containing speech, measured across both speakers on the provider media clock,
+appears once before the next words as `Silence: 35s` (rounded). Stored transcript
+entries carry `silenceBeforeSeconds`; `playtest.py` prints the same line. Unknown
+timing, fixtures, menus, recording and a new voice session break continuity.
+No timer or inference runs for silence. Recheck with `delegation_probe.py --only long_gap`.
+
 **Turn History.** The User's SQLite storage retains the last 256 observed turn
 endings across all sessions. This begins with deployment; there is no import of
 earlier Agent logs. `src/turn_history.ts` records developments before the live

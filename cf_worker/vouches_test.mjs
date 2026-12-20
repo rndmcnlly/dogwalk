@@ -112,7 +112,7 @@ await handoff("Caller: Wait.");
 await assert.rejects(() => change(previous), /superseded/);
 assert.equal(mutations, 0);
 assert((await change()).readback);
-await handoff(readback, "Caller: Yes.");
+await handoff(readback, "Silence: 35s", "Caller: Yes.");
 await session.manageVouch("list_vouches", {}, session.callerTurn);
 assert.equal(await change(), 1);
 assert((await change()).readback);

@@ -159,7 +159,11 @@ interface TranscriptEntry {
   text: string;
   startMs: number;
   endMs: number;
+  silenceBeforeSeconds?: number;
 }
+
+// Presentation only. Never wait this long, wake a model or infer intent from silence.
+const MAJOR_TRANSCRIPT_GAP_MS = 10_000;
 
 // The live voice session's transcript, saved as it grows so a Durable Object reset mid-call
 // cannot lose it. Each call_transcripts item is { call_sid, ended_at, entries }.
@@ -194,6 +198,7 @@ interface HeardWord {
   role: TranscriptEntry["role"];
   text: string;
   startMs: number;
+  silenceBeforeSeconds?: number;
   taken: boolean;
 }
 
@@ -790,6 +795,7 @@ ${PLAIN_SPEECH} Prompts to Agents read as ordinary requests from a coworker.
 Inputs arrive as messages:
 - [handoff <delegation_id>] blocks carry the recent call transcript when the Voice Frontend asks for help. Transcripts contain recognition mistakes, fragments, and corrections; act on the latest intent. When an action matters and a detail is missing, ask through say rather than guessing. A newer handoff may correct or supersede an older one; preserve unrelated work.
 - [continued <delegation_id>] blocks carry what the caller went on to say after that handoff, before the Voice Frontend answered and without a new handoff: often a correction or the rest of the request. Treat it as part of that handoff, act on the latest intent, and answer with its delegation_id; if you already acted on the earlier words, set it right.
+- Silence: 35s means roughly 35 seconds between transcribed speech on either side. It is timing metadata, never speech, consent or proof of acoustic silence. After a long pause reconsider what is still current before acting.
 - [harness event] lines are Session Management notifications (call started or ended, Prompt Turn stopped, Permission Request). They are not caller speech.
 - [current activity] is the local observation at this wake, including sessions you are not Following. Answer status with say directly. Inspect only omitted detail. Never poll or follow to check status. Age is time since evidence, not proof of continued work, completion or failure. Stale means disconnected; unknown means no observed phase. Tool preparation is not execution. Only the latest snapshot describes this wake.
 - You are woken only by a handoff, its continuation, or an event that needs you (caller input, including the last file of an upload, a browser claiming a pairing code, a whiteboard error, a Permission Request or Elicitation, a Prompt Turn's end or failure, a bid, a recording's outcome, the sandbox failing, agent_connected when work waits on it, an unclaimed pairing code, a compaction with a focus). Other events (call_started outside a first call, call_ended, browser connections, permission_resolved, turns started elsewhere or by steering, a discarded recording, earlier files of an upload, agent_connecting, a keypad restart) are delivered with the next thing that wakes you, earlier lines first: they are background that may already be stale, so act on the newest line and mention older ones only when they bear on it. A step where you only call say ends your turn unless a say has continues true.
@@ -985,6 +991,7 @@ export class VoiceSession {
   private inputLevels = { open: newLevels(), recording: newLevels() };
   private liveError: string | null = null;
   private transcript: TranscriptEntry[] = [];
+  private lastTranscriptEndMs: number | null = null;
   private readonly web = new WalkerWeb();
   // Operator-only timing includes allowlisted conversation evidence, never wire dumps,
   // and is batched off the voice message chain. Each row captures its
@@ -3394,7 +3401,19 @@ export class VoiceSession {
     const delta = String(message.delta ?? "");
     if (!delta) return;
     const startMs = Number(message.start_ms ?? 0);
-    this.heard.push({ role, text: delta, startMs, taken: false });
+    const endMs = Number(message.end_ms ?? 0);
+    // Anchor the pause to the next spoken word. It follows that word through
+    // the offset cut, Continuation filtering and one-time delivery across Handoffs.
+    let silenceBeforeSeconds: number | undefined;
+    if (this.fixture || this.menu || this.recording) this.lastTranscriptEndMs = null;
+    else if (delta.trim()) {
+      const valid = Number.isSafeInteger(message.start_ms) && Number.isSafeInteger(message.end_ms)
+        && startMs >= 0 && endMs >= startMs;
+      if (valid && this.lastTranscriptEndMs != null && startMs - this.lastTranscriptEndMs >= MAJOR_TRANSCRIPT_GAP_MS)
+        silenceBeforeSeconds = Math.round((startMs - this.lastTranscriptEndMs) / 1000);
+      this.lastTranscriptEndMs = valid ? Math.max(this.lastTranscriptEndMs ?? 0, endMs) : null;
+    }
+    this.heard.push({ role, text: delta, startMs, silenceBeforeSeconds, taken: false });
     if (this.heard.length > 1000) this.heard = this.heard.slice(-1000);
     const handoff = this.lastHandoff;
     if (handoff && startMs > handoff.offsetMs) {
@@ -3405,11 +3424,11 @@ export class VoiceSession {
       }
     }
     const last = this.transcript.at(-1);
-    if (last && last.role === role) {
+    if (last && last.role === role && !silenceBeforeSeconds) {
       last.text += delta;
       last.endMs = Number(message.end_ms ?? last.endMs);
     } else {
-      this.transcript.push({ role, text: delta, startMs: Number(message.start_ms ?? 0), endMs: Number(message.end_ms ?? 0) });
+      this.transcript.push({ role, text: delta, startMs, endMs, ...(silenceBeforeSeconds ? { silenceBeforeSeconds } : {}) });
     }
     this.transcript = this.transcript.slice(-200);
     this.scheduleTranscriptSave();
@@ -3468,7 +3487,7 @@ export class VoiceSession {
     const lines = this.takeTranscript(offsetMs);
     this.callerTurn++;
     if (this.pendingVouch && (this.pendingVouch.turn + 1 !== this.callerTurn ||
-        !confirmsVouch(lines, this.pendingVouch.phone, this.pendingVouch.name))) this.pendingVouch = null;
+        !confirmsVouch(lines.filter(line => !/^Silence: \d+s$/.test(line)), this.pendingVouch.phone, this.pendingVouch.name))) this.pendingVouch = null;
     if (Number.isFinite(offsetMs)) this.lastHandoff = { id: delegationId, offsetMs, voiceAtMs: Infinity };
     await this.record("voice.delegation.received", { delegation_id: delegationId, started_ms: startedMs, ms: Date.now() - startedMs });
     this.timing("handoff.queued", { delegation_id: delegationId,
@@ -3479,15 +3498,17 @@ export class VoiceSession {
   // Words not yet handed over that began by offsetMs, as speaker lines; each word is handed
   // over once, so the next handoff or event never repeats it.
   private takeTranscript(offsetMs = Infinity, include: (word: HeardWord) => boolean = () => true): string[] {
-    const lines: { role: HeardWord["role"]; text: string }[] = [];
+    const lines: { role: HeardWord["role"] | "silence"; text: string }[] = [];
     for (const word of this.heard) {
       if (word.taken || word.startMs > offsetMs || !include(word)) continue;
       word.taken = true;
+      if (word.silenceBeforeSeconds) lines.push({ role: "silence", text: `${word.silenceBeforeSeconds}s` });
       const last = lines.at(-1);
       if (last?.role === word.role) last.text += word.text;
       else lines.push({ role: word.role, text: word.text });
     }
-    return lines.map((line) => `${line.role === "caller" ? "Caller" : "Voice"}: ${line.text.trim()}`).filter((line) => !line.endsWith(": "));
+    const labels = { caller: "Caller", voice: "Voice", silence: "Silence" };
+    return lines.map(line => `${labels[line.role]}: ${line.text.trim()}`).filter(line => !line.endsWith(": "));
   }
 
   // Caller speech that went on after the latest Handoff without a new one: often a
@@ -5614,6 +5635,8 @@ export class VoiceSession {
 
   private playFixture(clip: Clip, label: string): Promise<boolean> {
     if (!this.live || this.live.readyState !== WebSocket.OPEN || this.fixture) return Promise.resolve(false);
+    // Fixtures, menu prompts and recording beeps can occupy transcript gaps.
+    this.lastTranscriptEndMs = null;
     return new Promise((resolve) => {
       const started = Date.now();
       const command = { type: "session.output_audio.fixture.play", audio: clip.base64 };
@@ -5944,6 +5967,7 @@ export class VoiceSession {
     this.follow = null;
     this.delegations.clear();
     this.transcript = [];
+    this.lastTranscriptEndMs = null;
     this.heard = [];
     this.lastHandoff = null;
     this.pendingVouch = null;

@@ -24,6 +24,41 @@ function fixture() {
   return {voice,session};
 }
 
+test("a long gap follows its next word across cuts and splits same-speaker speech once", () => {
+  const {voice} = fixture();
+  Object.assign(voice,{transcript:[],scheduleTranscriptSave() {}});
+  const add = (role,delta,start_ms,end_ms) => voice.appendTranscript(role,{delta,start_ms,end_ms});
+  add("caller","Wait.",0,1000);
+  add("caller"," ",30000,30200);
+  add("caller"," Resume.",36000,37000);
+  assert.deepEqual(voice.takeTranscript(35000),["Caller: Wait."]);
+  assert.deepEqual(voice.takeTranscript(),["Silence: 35s","Caller: Resume."]);
+  assert.deepEqual(voice.takeTranscript(),[]);
+  assert.equal(voice.transcript[1].silenceBeforeSeconds,35);
+  add("voice","Checking.",37500,40000);
+  add("caller"," Actually",38000,38500);
+  add("caller"," wait.",49500,50000);
+  assert.deepEqual(voice.takeTranscript(),["Voice: Checking.","Caller: Actually wait."]);
+  add("caller"," Hold.",60000,61000);
+  add("caller"," Go.",96000,97000);
+  assert.deepEqual(voice.takeTranscript(),["Silence: 10s","Caller: Hold.","Silence: 35s","Caller: Go."]);
+});
+
+test("invalid timing or nontranscribed playback breaks the silence clock", async () => {
+  const {voice} = fixture();
+  Object.assign(voice,{transcript:[],scheduleTranscriptSave() {},live:{readyState:WebSocket.OPEN,send(){}},
+    liveEventId:()=>"fixture",flushHeldAppends(){}});
+  const say = (start_ms,end_ms) => voice.appendTranscript("caller",{delta:" word",start_ms,end_ms});
+  say(0,1000);
+  say(5000,undefined);
+  say(40000,41000);
+  const playing = voice.playFixture({seconds:30,base64:""},"play_audio");
+  voice.fixture.done("played");
+  await playing;
+  say(76000,77000);
+  assert.deepEqual(voice.takeTranscript(),["Caller: word word word word"]);
+});
+
 for (const boundary of ["creation","persistence"]) {
   test(`withhold an obsolete prompt after ${boundary}`, async () => {
     const {voice,session} = fixture();

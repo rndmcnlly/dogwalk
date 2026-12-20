@@ -33,6 +33,7 @@ SILENCE = b"\xff"  # mu-law zero
 
 # A scenario is caller lines and gaps: str = speak it, int = that many ms of silence.
 SCENARIOS = {
+    "long_gap": ["Check on Juniper for me.", 42000, "What is Juniper doing now?", 12000],
     "reference": ["Look up the original paper on the chameleon effect and tell me its title.", 12000],
     "note": ["Make a note for my seminar. Compare shadowing with speech accommodation.", 12000],
     "plain": ["Can you start a new session in the dogwalk project and have it fix the failing tests?", 12000],

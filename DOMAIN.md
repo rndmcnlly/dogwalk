@@ -501,6 +501,8 @@ The Voice Frontend's request for Session Orchestrator help, carrying the recent 
 
 A Handoff carries each transcribed word once: the words since the previous Handoff, up to the moment the Voice Frontend asked. The Voice Frontend may ask at a pause in the middle of a request and not ask again for the rest, so what the caller goes on to say after a Handoff, before the Voice Frontend answers and with no newer Handoff, reaches the Orchestrator as that Handoff's **Continuation**, once the caller pauses. A Continuation belongs to its Handoff: it is usually a correction or the rest of the request, and is answered under the same Handoff.
 
+A line such as `Silence: 35s` is timing metadata on the next spoken words. It describes a gap between transcribed speech on either side. It cannot establish acoustic silence, intent, or consent, and never wakes the Session Orchestrator on its own.
+
 **Not:** A Prompt Turn or an Assignment. One Handoff may start several Prompt Turns or none. A Continuation is not a new Handoff: the Voice Frontend did not ask for it.
 
 ### Client-Provided Tool
