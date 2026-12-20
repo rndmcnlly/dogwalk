@@ -396,6 +396,9 @@ def run_tests(
         d1_local("UPDATE voice_calls SET started_at=unixepoch()-3300 WHERE call_sid='CA_CLOCK'")
         _, dial = post(base_url, "/voice", clock, token)
         assert 0 < int(dial.split('timeLimit="')[1].split('"')[0]) <= 300
+        d1_local("UPDATE voice_calls SET started_at=unixepoch()-3595 WHERE call_sid='CA_CLOCK'")
+        _, end = post(base_url, "/voice/after-live", clock, token)
+        assert "one-hour limit" in end and "<Gather" not in end
         d1_local("UPDATE voice_calls SET started_at=unixepoch()-3601 WHERE call_sid='CA_CLOCK'")
         for path in ["/voice/after-live", "/voice/recovery", "/voice/recovery/confirm", "/voice"]:
             _, end = post(base_url, path, {**clock, "Digits": "3"}, token)

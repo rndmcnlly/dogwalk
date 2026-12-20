@@ -89,8 +89,9 @@ Run `node --experimental-strip-types spend_test.ts` for the SQL and billing test
 The VoiceSession alarm schedules the same estimate at 15, 30, 45 and 55
 minutes from `voice_calls.started_at`. It sends a short spoken update through
 the Frontend, queues `call_notice` without waking the Orchestrator and records
-`voice.call_notice` for diagnostics and recovery. It prefers a pause and defers
-during recording, playback and menus. Only the latest due notice is sent.
+`voice.call_notice` for diagnostics. The Durable Object stores the latest notice
+minute with its Call SID for recovery. It prefers a pause for up to 30 seconds
+and defers during recording, playback and menus. Only the latest due notice is sent.
 The last includes the remaining time and how to continue. On each dial,
 Twilio's `timeLimit` is the time left in the original hour. SIP setup and the
 closing TwiML message can add a few seconds. At expiry, recovery ends with a

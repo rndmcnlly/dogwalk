@@ -141,7 +141,7 @@ export function callNotice(elapsed: number, total: number | null, agents: number
   const cost = total === null ? "The call cost estimate is unavailable."
     : `The estimated cost for the call alone so far is $${total.toFixed(2)}.`;
   const extra = agents !== null && agents > 0
-    ? ` Agent inference added ${agents < 0.01 ? "less than a cent" : `about $${agents.toFixed(2)}`} so far.` : "";
+    ? ` Agent inference reported during this call: ${agents < 0.01 ? "less than a cent" : `about $${agents.toFixed(2)}`}.` : "";
   const left = Math.ceil((CALL_LIMIT_SECONDS - elapsed) / 60);
   const ending = left <= 5 ? ` ${left <= 1 ? "Less than a minute" : `About ${left} minutes`} left before the one-hour limit. You can call back to continue.` : "";
   return `We're ${Math.floor(elapsed / 60)} minutes into this call. ${cost}${extra}${ending}`;

@@ -106,7 +106,8 @@ test("one cumulative call notice per milestone across recovery, with a final war
   let alarm;
   t.mock.method(Date,"now",()=> (10000+elapsed)*1000);
   Object.assign(voice,{callSid:"root",callStartedAt:10000,lastNoticeMinute:0,lastCommentaryAt:0,
-    state:{storage:{get:async()=>undefined,getAlarm:async()=>alarm,setAlarm:async time=>alarm=time}},
+    state:{storage:{get:async()=>undefined,getAlarm:async()=>alarm,setAlarm:async time=>alarm=time,
+      put:async(key,value)=>{assert.equal(key,"last_call_notice");assert.deepEqual(value,{callSid:"root",minute:Math.floor(elapsed/60)})}}},
     lastSpeechAt:0,lastWatchCueAt:0,live:{readyState:WebSocket.OPEN},sendLive:m=>speech.push(m.content),
     orchestratorEvent:async (text,wake)=>{assert.equal(wake,false);assert.match(text,/call_notice/)},
     record:async (name,d)=>{assert.equal(name,"voice.call_notice");events.push(d.minute)},
@@ -123,8 +124,13 @@ test("one cumulative call notice per milestone across recovery, with a final war
   voice.recording={};
   await voice.sendCallNotice();
   await voice.scheduleAlarm();
-  assert(alarm>Date.now() && alarm<Date.now()+30000);
+  assert.equal(alarm,Date.now()+30000);
   voice.recording=null;
+  voice.lastSpeechAt=Date.now();
+  await voice.sendCallNotice();
+  await voice.scheduleAlarm();
+  assert(alarm>Date.now() && alarm<Date.now()+30000);
+  voice.lastSpeechAt=0;
   assert.equal(reads,0);
   await voice.sendCallNotice();
   assert.match(speech[0],/15 minutes.*\$1\.94/);
@@ -134,8 +140,8 @@ test("one cumulative call notice per milestone across recovery, with a final war
   assert.deepEqual(events,[15,30,45,55]);
   assert.equal(reads,4);
   assert.doesNotMatch(speech[0],/Agent/);
-  assert.match(speech[1],/Agent inference added less than a cent/);
-  assert.match(speech[2],/Agent inference added about \$2\.56/);
+  assert.match(speech[1],/Agent inference reported during this call: less than a cent/);
+  assert.match(speech[2],/Agent inference reported during this call: about \$2\.56/);
   assert.match(speech[3],/55 minutes.*unavailable.*5 minutes.*call back/);
   voice.lastNoticeMinute=0;
   elapsed=3310;

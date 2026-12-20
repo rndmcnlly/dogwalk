@@ -1128,14 +1128,18 @@ export class VoiceSession {
     }
   }
 
+  private canSendCallNotice(): boolean {
+    return this.liveAttached && !this.cleaningUpVoice && !this.revoked && !this.endingLive
+      && this.live?.readyState === WebSocket.OPEN && !this.menu && !this.fixture && !this.recording && !this.clipPending;
+  }
+
   // A notice belongs to the telephone call, across all its voice sessions.
   // Prefer a pause, but don't starve the warning during a busy conversation.
   private async sendCallNotice(): Promise<void> {
     const { callSid, liveSessionId } = this;
     const elapsed = () => Math.floor(Date.now() / 1000) - this.callStartedAt;
-    const available = () => this.liveAttached && !this.cleaningUpVoice && !this.revoked && !this.endingLive
-      && this.callSid === callSid && this.liveSessionId === liveSessionId && this.live?.readyState === WebSocket.OPEN
-      && !this.menu && !this.fixture && !this.recording && !this.clipPending && elapsed() < CALL_LIMIT_SECONDS;
+    const available = () => this.canSendCallNotice() && this.callSid === callSid
+      && this.liveSessionId === liveSessionId && elapsed() < CALL_LIMIT_SECONDS;
     if (!callSid || !liveSessionId || !this.callStartedAt || !available()) return;
     const minute = CALL_NOTICE_MINUTES.filter(m => m * 60 <= elapsed()).at(-1);
     if (!minute || minute <= this.lastNoticeMinute) return;
@@ -1148,6 +1152,8 @@ export class VoiceSession {
     const agents = cost?.agent_inference_usd ?? null;
     this.sendLive({ type: "session.commentary.append", delegation_id: null, content: callNotice(seconds, total, agents) });
     this.lastNoticeMinute = minute;
+    // Recovery must not depend on the best-effort diagnostics write.
+    await this.state.storage.put("last_call_notice", { callSid, minute });
     const detail = { minute, elapsed_seconds: seconds, total_usd: total, agent_inference_usd: agents };
     await Promise.all([
       this.record("voice.call_notice", detail, { callSid, liveSessionId }),
@@ -1256,7 +1262,8 @@ export class VoiceSession {
       const next = CALL_NOTICE_MINUTES.find(m => m > this.lastNoticeMinute);
       if (next && now < (this.callStartedAt + CALL_LIMIT_SECONDS) * 1000) {
         const due = (this.callStartedAt + next * 60) * 1000;
-        deadlines.push(due > now ? due : now + QUIET_MS);
+        if (due > now) deadlines.push(due);
+        else if (this.canSendCallNotice()) deadlines.push(now + QUIET_MS);
       }
     }
     for (const item of pending) deadlines.push(item.retryAt);
@@ -1343,7 +1350,8 @@ export class VoiceSession {
     await this.recoverTranscript();
     this.resetCallState(incomingLiveSessionId);
     this.callStartedAt = Number(request.headers.get("x-dogwalk-started-at"));
-    this.lastNoticeMinute = Number(request.headers.get("x-dogwalk-last-notice"));
+    const notice = await this.state.storage.get<{callSid: string; minute: number}>("last_call_notice");
+    this.lastNoticeMinute = notice?.callSid === callSid ? notice.minute : 0;
     await this.state.storage.put("active_live_session", incomingLiveSessionId);
     try {
       await this.connectLive(incomingLiveSessionId);
@@ -4042,12 +4050,13 @@ export class VoiceSession {
   // predates the ledger.
   private async billAgentCost(session: ManagedSession, total: number, shown: number): Promise<void> {
     if (!Number.isFinite(total)) return;
+    const callSid = this.liveAttached ? this.callSid : null;
     const billed = await this.state.storage.get<Record<string, number>>("agent_billed_cost") ?? {};
     const before = billed[session.agentSessionId] ?? shown;
     if (total <= before) return;
     billed[session.agentSessionId] = total;
     await this.state.storage.put("agent_billed_cost", billed);
-    await this.recordSpend("sandbox_agents", total - before, this.liveAttached ? this.callSid : null,
+    await this.recordSpend("sandbox_agents", total - before, callSid,
       { agent_session_id: session.agentSessionId, alias: session.alias });
   }
 

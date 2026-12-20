@@ -1242,7 +1242,8 @@ async function handleAfterLive(req: Request, env: Env, ctx: ExecutionContext): P
   ).bind(callSid, from).first<{ action: string }>();
   await env.DB.prepare("DELETE FROM call_handoffs WHERE call_sid = ?").bind(callSid).run();
   if (handoff?.action === "hangup") return twiml(Hangup());
-  if (secondsLeft(user) <= 0) return endAtLimit();
+  // Leave time to hear and answer the recovery prompt when the SIP leg ends.
+  if (secondsLeft(user) <= 5) return endAtLimit();
 
   if (handoff?.action === "recovery") return recoveryMenu("Recovery options. ");
   return recoveryMenu(await voiceRefusal(env, callSid) ?? "Voice dropped. ");
@@ -1376,10 +1377,8 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
 
   // Voice admission is independent of Daytona availability.
   const user = await callUser(env, context.callSid);
-  const caller = await env.DB.prepare(`SELECT phone_number,
-    (SELECT MAX(json_extract(detail,'$.minute')) FROM call_activity
-     WHERE call_sid=?1 AND event='voice.call_notice') AS last_notice FROM voice_calls WHERE call_sid=?1`)
-    .bind(context.callSid).first<{ phone_number: string; last_notice: number | null }>();
+  const caller = await env.DB.prepare("SELECT phone_number FROM voice_calls WHERE call_sid=?")
+    .bind(context.callSid).first<{ phone_number: string }>();
   const assignment = user ? await getAssignment(env, user) : null;
   if (!user || !caller || !assignment || secondsLeft(user) <= 0) {
     await decideLiveCall(env, liveSessionId, "reject", { status_code: 486 });
@@ -1393,7 +1392,6 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
     ...(assignment.provider_id ? { "x-dogwalk-sandbox-id": assignment.provider_id } : {}),
     "x-dogwalk-call-sid": context.callSid,
     "x-dogwalk-started-at": String(user.started_at),
-    "x-dogwalk-last-notice": String(caller.last_notice ?? 0),
     "x-dogwalk-live-session-id": liveSessionId,
     "x-dogwalk-identity": user.identity_hash,
   });
