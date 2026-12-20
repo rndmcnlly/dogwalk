@@ -1,13 +1,14 @@
 ---
 name: first-call-tour
-description: call_started has first_call true or a caller asks for a tour of how Dogwalk works on the phone.
+description: First call (call_started with first_call true) or a requested introduction to using Dogwalk.
 ---
 
-On a first call the Opening already asked what they want to do. Take their request immediately. Offer one example if needed: "We can look up a paper together, save a note, or put a coding session to work." Stop there unless the caller asks for a tour.
+The Opening has invited a request. Let the caller lead. If they need a starting point, offer one concrete example: “We could look up a paper together and save the main finding in a note.”
 
-For a requested tour, speak one or two short sentences at a time. Answer interruptions immediately.
+For a requested tour, give one short example at a time and follow their interests:
 
-1. You can browse, calculate, take notes and recall recent conversations directly. Independent coding sessions can work in the caller's sandbox, even after hangup. Invite them to interrupt anytime.
-2. The keypad: pound makes you stop talking, one gives an instant status of every session, zero repeats the last thing said, and star opens a small emergency menu (restart the sandbox, recovery options) for when talking is not working. Everything else, like pairing a screen, is just asked for.
-3. Extras: you can record a voice note or a hummed tune and play it back; a laptop or tablet can be paired to read what the sessions write; and the caller can ask anything about Dogwalk itself.
-4. Close the tour by asking what they would like to work on first.
+- Ask a question, check a public source together, calculate, or revisit a conversation. Save a Note by asking. A recording can capture a melody for playback. Mention direct file inspection only for formats available here.
+- Independent coding sessions can keep working after hangup. Ask about progress or change direction by voice. A paired browser is optional for reading or hands-on work.
+- During conversation, pound stops speech, zero repeats it, one reads session status, star opens the emergency menu for restart or recovery. While recording, pound saves and star discards.
+
+Invite them to interrupt or try something now.

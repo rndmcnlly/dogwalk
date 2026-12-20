@@ -48,17 +48,30 @@ export class ResponsesSocket {
       // the chain. Periodically shed old snapshots even on a healthy socket.
       const prefix = warm ? [] : [...(memory ? [memory] : []), ...history];
       const cursor = this.cursor;
-      const continued = !!cursor && !warm && cursor.activityChars < 16_000 &&
-        (!cursor.activityChars || !!activity) &&
-        cursor.prefix.every((item, i) => prefix[i] === item);
+      const rebuild = !cursor || warm ? "initial"
+        : cursor.activityChars >= 16_000 ? "activity_limit"
+        : cursor.activityChars && !activity ? "activity_removed"
+        : !cursor.prefix.every((item, i) => prefix[i] === item) ? "prefix_changed" : undefined;
+      const continued = !!cursor && !rebuild;
       const input = (body.input as unknown[]).slice(continued ? 1 + cursor.prefix.length : 0);
       const frame = JSON.stringify({ ...body, type: "response.create", stream_id: "main", input,
         ...(continued ? { previous_response_id: cursor.id } : {}) });
       if (this.socket && this.socket.readyState !== WebSocket.OPEN) throw new Error("Responses socket closed");
       if (!this.socket) {
-        const res = await fetch(this.url, { signal, headers: {
-          Upgrade: "websocket", Authorization: `Bearer ${this.key}`,
-        } });
+        // workerd keeps the fetch signal attached to the upgraded socket.
+        // Bound the handshake, then let exchange own the request deadline.
+        const upgrade = new AbortController();
+        const abortUpgrade = () => upgrade.abort(signal.reason);
+        signal.throwIfAborted();
+        signal.addEventListener("abort", abortUpgrade);
+        let res: Response;
+        try {
+          res = await fetch(this.url, { signal: upgrade.signal, headers: {
+            Upgrade: "websocket", Authorization: `Bearer ${this.key}`,
+          } });
+        } finally {
+          signal.removeEventListener("abort", abortUpgrade);
+        }
         if (!res.webSocket) {
           await res.body?.cancel();
           throw Object.assign(new Error("Responses upgrade rejected"), { status: res.status });
@@ -76,7 +89,7 @@ export class ResponsesSocket {
         throw new Error("Invalid Responses completion");
       this.cursor = { id: result.id, prefix: prefix.concat(result.output),
         activityChars: (continued ? cursor.activityChars : 0) + (activity?.length ?? 0) };
-      return { result, continued, sent: input.length };
+      return { result, continued, sent: input.length, rebuild, afterPrewarm: continued && !cursor.prefix.length };
     } catch (error) {
       this.close();
       throw error;

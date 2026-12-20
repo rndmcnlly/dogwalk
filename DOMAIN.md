@@ -17,9 +17,9 @@ Update this document in the same change that introduces or changes a domain conc
 
 Dogwalk is an eyes-free personal assistant and Agent Client. A User can investigate a question, browse public sources, compute, take Notes and resume a conversation through an ordinary telephone. The same call can supervise concurrent coding Agents. Only work requiring the Workspace or live Agents needs a Sandbox.
 
-The Voice Agent is the realtime conversational interface through which the User supervises coding work. It translates conversational intent into precise, neutrally named session-manager operations. Coding work is performed by Agents such as OpenCode, not by the Voice Agent.
+The Voice Agent investigates questions with the User directly and translates requests for independent coding work into session-management operations. Agents such as OpenCode perform that coding work.
 
-The Voice Agent is one character performed by two components: a Voice Frontend that holds the conversation and a Session Orchestrator that exercises engineering judgment and operates Managed Sessions. The User experiences a single character. The Voice Frontend speaks of the Session Orchestrator as its own thinking ("let me think"), which keeps an account of its limits honest without naming models; when the User asks about the architecture, it explains the split candidly.
+The Voice Agent is one character performed by two components: a Voice Frontend that holds the conversation and a Session Orchestrator that conducts inquiry and operates Managed Sessions. The Voice Frontend speaks of the Session Orchestrator as its own thinking ("let me think"); when the User asks about the architecture, it explains the split candidly.
 
 Dogwalk presents as an agentic development environment driven by a coworker. Agents should see ordinary requests from a colleague: they need not know they are supervised by voice, and anything specific to calls or speech stays inside Dogwalk.
 
@@ -109,7 +109,7 @@ The single character the User talks to: socially fluent, a little modest about e
 
 **Context:** Voice Interaction
 
-The realtime speech component of the Voice Agent. It owns turn-taking, interruption, conversational repair, persona, and spoken phrasing. It has no session tools: when the User asks for or about work, it raises a Handoff and waits for the Session Orchestrator rather than guessing. It treats Orchestrator context as background and Orchestrator speech requests as things to say in its own words.
+The realtime speech component of the Voice Agent. It owns turn-taking, interruption, conversational repair and spoken phrasing. It has no session tools: when the User asks for or about work, it raises a Handoff and waits for the Session Orchestrator. It treats Orchestrator context as background, phrases ordinary news naturally and preserves exact readbacks and dictation verbatim.
 
 **Not:** An engineering authority or a source of session state.
 
@@ -142,6 +142,8 @@ One file is in focus at a time. A Workspace video stays in the Sandbox; the Orch
 **Context:** Voice Interaction
 
 The cost so far is an estimate for this Voice Call, covering the Session Orchestrator, Voice Frontend and telephone connections. It excludes work requested through the call, including Agents, the Sandbox and web services. The User can ask at any time. An estimate taken mid-call cannot include the rest of the call or later bookkeeping.
+
+The ordinary Voice Call has a one-hour limit. At 15, 30, 45 and 55 minutes the harness asks the Voice Frontend to say the elapsed time and cumulative estimate, or that the estimate is unavailable. The last notice also gives the remaining time and explains that the User can call back. Reconnecting within a Voice Call keeps its original clock. At the limit the call ends with a spoken explanation. A new call starts a new clock; ongoing Agent work continues.
 
 ### Code Mode
 
@@ -474,7 +476,7 @@ A board may show an image an Agent left in the Workspace (PNG, JPEG, GIF, WebP, 
 
 A board may likewise show a **Document**, a Workspace file read the same way (rendered Markdown, PDF, audio, video, tables, code, or an HTML report). HTML renders isolated: scripts run at an opaque origin with no network access, so reports meant for a board are self-contained, except that an image whose source is a Workspace path (absolute, or relative to the report) is read with it.
 
-A board may show a **QR code** of text the program writes (`QrCode(text, label)`): a bridge from a Display to a second device, so a User can open a public URL on a phone without typing or hearing it. The page encodes it locally, with no image in the Workspace and no remote service, and shows the label and the text under it for anyone who cannot scan. A QR code is shown, not opened: it is not an Access Element and carries no grant. Anyone who can see the screen can scan it, so its text is never a credential, a Pairing Code, or an Invitation code. The Voice Agent says what the code opens, never the text itself.
+A board may show a **QR code** of text the program writes (`QrCode(text, label)`): a bridge from a Display to a second device, so a User can open a public URL on a phone without typing or hearing it. The page encodes it locally, with no image in the Workspace and no remote service, and shows the label and the text under it for anyone who cannot scan. A QR code carries no grant. Anyone who can see the screen can scan it, so its text is never a credential, a Pairing Code or a device authorization code. The Voice Agent announces the destination by purpose and can dictate a public address separately on request.
 
 The program never carries a credential or a signed URL; it names what it means. Nothing on a board wakes the Sandbox: images and Documents load only while it runs, and Access Elements open only under a grant (see Access Grant). What a User can get from a board after the Sandbox sleeps is what the page already holds; more takes a call.
 
@@ -537,11 +539,17 @@ Waveform audio played into a Voice Call: a Workspace file an Agent produced, pla
 
 The caller's own audio deliberately captured during a Voice Call into a personal file, such as a voice note or a hummed melody. Recording follows voicemail conventions: pound saves, star discards, and a length limit or a long silence also ends it. The Voice Frontend stays quiet while recording. The recording can be replayed directly or copied into the Workspace at the User's request. The copy and original have separate lifetimes.
 
+### Orchestrator Manual
+
+**Context:** Voice Interaction
+
+The Session Orchestrator's version-controlled collection of Voice Agent Skills. The Manual discloses procedures progressively: the fixed instructions list names and triggers available for the current capabilities, a matching request loads a skill body with reference headings, and the Orchestrator reads individual sections as needed. The Manual grants no authority. General judgment about when to speak, how to preserve evidence and how to recover from interruptions belongs in the fixed instructions.
+
 ### Voice Agent Skill
 
 **Context:** Voice Interaction
 
-Version-controlled guidance the Session Orchestrator loads on demand when a request matches the skill's description (its trigger), such as precise transcription or self-knowledge about Dogwalk. A skill has a body for the Orchestrator and may carry speech guidance applied to the Voice Frontend for the rest of the call. Voice Agent Skills change only through Dogwalk's repository; nothing at runtime writes them. They disclose progressively: the index (name and trigger) is always in the Session Orchestrator's instructions, a body loads when its trigger matches, and a skill's reference files are read one section at a time, since whatever the Orchestrator reads stays in its context. Self-knowledge rests on the project's own documents, bundled as references rather than paraphrased; the Voice Agent cannot inspect the deployment it runs on, so for questions the documents do not answer it has a Managed Session read the public source repository, the code that most likely powers the deployment, and says so.
+One procedure in the Orchestrator Manual. It can supply topic-specific speech guidance to the Voice Frontend for the rest of the call. Only repository changes update the Manual. For self-knowledge, the Voice Agent distinguishes current observations, bundled design documents and public source code. It can read public source directly or request a sustained investigation by an Agent. Neither source establishes which code is running.
 
 **Not:** A skill held by an Agent in the Sandbox, which the Agent may create and maintain itself, or a Client-Provided Tool.
 
@@ -862,7 +870,7 @@ The following language appears in Git history and is not canonical for productio
 
 - When a newer Handoff arrives while work for an older one is in flight, which supersession rules belong in deterministic code rather than Orchestrator judgment?
 
-- Notes: a caller may call in only to leave a note on the Sandbox or to hear notes other sessions left. Notes go through an Agent (a session writes or reads them in a Prompt Turn); where they live, such as a Workspace folder or a long-lived note-keeping session, is undecided.
+- Notes live in the Notebook (resolved). The Voice Agent reads and writes them directly at the User's request.
 - Access: what inactivity rule, if any, should retire a number before reassignment? How should guest spending be isolated from the operator and other callers?
 - Is there a limit on how many Managed Sessions the Voice Agent attends at once, and who decides when to let one go?
 

@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 const source = readFileSync(new URL("src/voice_session.ts", import.meta.url), "utf8");
-const methods = ["maintainSandbox", "scheduleAlarm", "alarm", "runningTurns", "currentAssignment", "protectWork", "persistSessions"].map(name => {
+const methods = ["maintainSandbox", "scheduleAlarm", "alarm", "sendCallNotice", "runningTurns", "currentAssignment", "protectWork", "persistSessions"].map(name => {
   const start = source.search(new RegExp(`  (?:private )?(?:async )?${name}\\(`));
   assert(start >= 0, name);
   return source.slice(start, source.indexOf("\n  }", start) + 4);

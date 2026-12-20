@@ -41,6 +41,8 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
   correlation capabilities.
 - Resolves signed caller ID through rooted Vouches in D1. Unknown numbers get spoken instructions and hang up before provisioning.
 - Dials the caller to the Voice Agent without provisioning or waking Daytona.
+  Each SIP leg gets the remaining part of the original call's hour via
+  `<Dial timeLimit>`. At expiry the caller hears how to continue by calling back.
   Resolves and wakes the Sandbox for Workspace operations and unfinished work.
 - Accepts GPT-Live sessions with a bounded state snapshot and routes their
   sidebands to the Durable Object keyed by User identity.
@@ -63,8 +65,9 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
   the call transcript, with neutral Managed Session and Prompt Turn tools, and
   persists its context across calls. It prewarms shared instructions and tools
   during admission, then uses a Responses WebSocket with local replay and
-  `store: false`. A call can include an estimate of Astra, GPT-Live and Twilio
-  charges. Live media attachments are separate from persisted context.
+  `store: false`. The alarm sends cumulative call cost and elapsed time to
+  the Voice Frontend at 15, 30, 45 and 55 minutes, with a five-minute warning
+  at the last notice. Live media attachments are separate from persisted context.
 - Sends requested images, documents and audio to Astra for direct discussion.
   For Workspace video it answers Astra's client-side video reads using FFmpeg
   in that Sandbox. The User needs only the telephone.

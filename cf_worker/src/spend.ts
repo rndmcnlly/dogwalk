@@ -134,6 +134,17 @@ const PSTN_USD_PER_MINUTE = 0.0085;
 const SIP_USD_PER_MINUTE = 0.004;
 const billedMinutes = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
 
+export const CALL_LIMIT_SECONDS = 60 * 60;
+export const CALL_NOTICE_MINUTES = [15, 30, 45, CALL_LIMIT_SECONDS / 60 - 5];
+
+export function callNotice(elapsed: number, total: number | null): string {
+  const cost = total === null ? "The cost estimate is unavailable."
+    : `The estimated cost for the call alone so far is $${total.toFixed(2)}.`;
+  const left = Math.ceil((CALL_LIMIT_SECONDS - elapsed) / 60);
+  const ending = left <= 5 ? ` ${left <= 1 ? "Less than a minute" : `About ${left} minutes`} left before the one-hour limit. You can call back to continue.` : "";
+  return `We're ${Math.floor(elapsed / 60)} minutes into this call. ${cost}${ending}`;
+}
+
 // Read-only snapshot for the active caller. The webhook and Live attach/detach
 // times approximate answer and hangup, so minute boundaries can differ from
 // Twilio's invoice. Recovery keeps the PSTN leg but dials a fresh SIP leg.

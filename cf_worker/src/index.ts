@@ -28,7 +28,7 @@ import {
 
 import { FRONTEND_INSTRUCTIONS, VOICE, VoiceSession as VoiceSessionBase } from "./voice_session";
 
-import { callSpend, spendSummary } from "./spend";
+import { CALL_LIMIT_SECONDS, callSpend, spendSummary } from "./spend";
 
 // Inject hosting here so the call implementation need not import the Worker entry point.
 export class VoiceSession extends VoiceSessionBase {
@@ -132,8 +132,11 @@ const Say = (text: string, opts: { voice?: string } = {}) =>
 const Pause = (seconds: number) => `<Pause length="${seconds}"/>`;
 const Redirect = (path: string) => `<Redirect method="POST">${escapeXml(path)}</Redirect>`;
 const Hangup = () => `<Hangup/>`;
-const DialSip = (uri: string) =>
-  `<Dial action="/voice/after-live" method="POST"><Sip statusCallback="/voice/provider-status" statusCallbackMethod="POST" statusCallbackEvent="initiated ringing answered completed">${escapeXml(uri)}</Sip></Dial>`;
+const DialSip = (uri: string, seconds: number) =>
+  `<Dial action="/voice/after-live" method="POST" timeLimit="${seconds}"><Sip statusCallback="/voice/provider-status" statusCallbackMethod="POST" statusCallbackEvent="initiated ringing answered completed">${escapeXml(uri)}</Sip></Dial>`;
+const secondsLeft = (call: { started_at: number }) =>
+  Math.min(CALL_LIMIT_SECONDS, call.started_at + CALL_LIMIT_SECONDS - Math.floor(Date.now() / 1000));
+const endAtLimit = () => twiml(Say("This call has reached the one-hour limit. Call back to continue. Goodbye.") + Hangup());
 
 const GatherSpeech = (
   promptText: string,
@@ -287,10 +290,10 @@ interface SandboxAssignment {
 
 const USER_COLUMNS = "u.id, u.identity_hash, (u.id=(SELECT user_id FROM access_root)) AS root";
 
-async function callUser(env: Env, callSid: string, phone: string | null = null, ended = false): Promise<User | null> {
-  return env.DB.prepare(`SELECT ${USER_COLUMNS} FROM voice_calls c JOIN active_users u ON u.id=c.user_id
+async function callUser(env: Env, callSid: string, phone: string | null = null, ended = false) {
+  return env.DB.prepare(`SELECT ${USER_COLUMNS}, c.started_at FROM voice_calls c JOIN active_users u ON u.id=c.user_id
     WHERE c.call_sid=?1 AND c.phone_number=u.home_phone AND (?2 IS NULL OR c.phone_number=?2)
-      AND (?3 OR c.ended_at IS NULL)`).bind(callSid, phone, Number(ended)).first<User>();
+      AND (?3 OR c.ended_at IS NULL)`).bind(callSid, phone, Number(ended)).first<User & { started_at: number }>();
 }
 
 async function getAssignment(env: Env, user: User): Promise<SandboxAssignment | null> {
@@ -1178,7 +1181,8 @@ async function handleVoice(req: Request, env: Env, ctx: ExecutionContext): Promi
       if (!env.OPENAI_PROJECT_ID) throw new Error("OPENAI_PROJECT_ID is not configured");
       const context = await sipContextCapability(env, callSid);
       const sipUri = `sip:${env.OPENAI_PROJECT_ID}@sip.api.openai.com;transport=tls;secure=true?x-dogwalk-context=${encodeURIComponent(context)}`;
-      return twiml(DialSip(sipUri));
+      const remaining = secondsLeft(user);
+      return remaining > 0 ? twiml(DialSip(sipUri, remaining)) : endAtLimit();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await audit(env, "sandbox.error", from, callSid, { message: message.slice(0, 200) });
@@ -1221,7 +1225,8 @@ async function handleAfterLive(req: Request, env: Env, ctx: ExecutionContext): P
   const form = await req.clone().formData();
   const from = normalizePhone(form.get("From"));
   const callSid = String(form.get("CallSid") ?? "");
-  if (!from || !callSid || !await callUser(env, callSid, from)) return twiml(Hangup());
+  const user = from && callSid ? await callUser(env, callSid, from) : null;
+  if (!from || !user) return twiml(Hangup());
   // Dial's result supplies an explicit parent/child relationship even if an
   // asynchronous SIP progress callback was lost. No SIP URI/capability is saved.
   if (form.get("DialCallSid")) {
@@ -1237,6 +1242,7 @@ async function handleAfterLive(req: Request, env: Env, ctx: ExecutionContext): P
   ).bind(callSid, from).first<{ action: string }>();
   await env.DB.prepare("DELETE FROM call_handoffs WHERE call_sid = ?").bind(callSid).run();
   if (handoff?.action === "hangup") return twiml(Hangup());
+  if (secondsLeft(user) <= 0) return endAtLimit();
 
   if (handoff?.action === "recovery") return recoveryMenu("Recovery options. ");
   return recoveryMenu(await voiceRefusal(env, callSid) ?? "Voice dropped. ");
@@ -1286,6 +1292,7 @@ async function handleRecovery(req: Request, env: Env): Promise<Response> {
   const digit = String(form.get("Digits") ?? "");
   const user = from && callSid ? await callUser(env, callSid, from) : null;
   if (!from || !user) return twiml(Hangup());
+  if (secondsLeft(user) <= 0) return endAtLimit();
   if (digit === "9") return twiml(Hangup());
   if (digit === "1" || digit === "0") return twiml(Redirect("/voice"));
   if (digit === "3") {
@@ -1317,6 +1324,7 @@ async function handleRecoveryConfirm(req: Request, env: Env): Promise<Response> 
   const from = normalizePhone(form.get("From"));
   const callSid = String(form.get("CallSid") ?? "");
   const user = from && callSid ? await callUser(env, callSid, from) : null;
+  if (user && secondsLeft(user) <= 0) return endAtLimit();
   if (!from || String(form.get("Digits") ?? "") !== "3" || !user) {
     return recoveryMenu("Cancelled. ");
   }
@@ -1368,10 +1376,12 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
 
   // Voice admission is independent of Daytona availability.
   const user = await callUser(env, context.callSid);
-  const caller = await env.DB.prepare("SELECT phone_number FROM voice_calls WHERE call_sid = ?")
-    .bind(context.callSid).first<{ phone_number: string }>();
+  const caller = await env.DB.prepare(`SELECT phone_number,
+    (SELECT MAX(json_extract(detail,'$.minute')) FROM call_activity
+     WHERE call_sid=?1 AND event='voice.call_notice') AS last_notice FROM voice_calls WHERE call_sid=?1`)
+    .bind(context.callSid).first<{ phone_number: string; last_notice: number | null }>();
   const assignment = user ? await getAssignment(env, user) : null;
-  if (!user || !caller || !assignment) {
+  if (!user || !caller || !assignment || secondsLeft(user) <= 0) {
     await decideLiveCall(env, liveSessionId, "reject", { status_code: 486 });
     return new Response(null, { status: 204 });
   }
@@ -1382,6 +1392,8 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
     "x-dogwalk-user": String(user.id),
     ...(assignment.provider_id ? { "x-dogwalk-sandbox-id": assignment.provider_id } : {}),
     "x-dogwalk-call-sid": context.callSid,
+    "x-dogwalk-started-at": String(user.started_at),
+    "x-dogwalk-last-notice": String(caller.last_notice ?? 0),
     "x-dogwalk-live-session-id": liveSessionId,
     "x-dogwalk-identity": user.identity_hash,
   });
@@ -1628,6 +1640,7 @@ async function handleMenu(req: Request, env: Env, ctx: ExecutionContext): Promis
   if (!from || !user) {
     return twiml(Say("Dogwalk could not verify this registration. Goodbye.") + Hangup());
   }
+  if (secondsLeft(user) <= 0) return endAtLimit();
   const attempts = attemptsFromRequest(req);
   const command = normalizeSpeech(String(form.get("SpeechResult") ?? "")).join(" ");
   await audit(env, "menu.speech", from, callSid, { attempts, command });

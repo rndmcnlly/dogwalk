@@ -305,7 +305,7 @@ try {
       state: { storage: saved, getWebSockets: () => [] }, attachedSandboxId: "old-sandbox",
       finishAccessRevocation: async () => { throw new Error("crash after commit"); },
       browserPresenceChanged: async () => {}, closeAgent: () => {},
-      endedExecutions: new Set(), undelivered: new Map(), permissions: new Map(), sessions: new Map(),
+      endedExecutions: new Set(), undelivered: new Map(), permissions: new Map(), permissionRetries: new Map(), sessions: new Map(),
       boardDraws: Promise.resolve(), checkBoardFiles: async () => ({}), grantAccess: () => ({ access: {}, refused: [] }),
     });
     if (operation === "revoke") await assert.rejects(interrupted.revokeAccess("main"), /crash after commit/);
