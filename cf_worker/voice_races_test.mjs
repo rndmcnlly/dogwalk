@@ -113,7 +113,8 @@ test("one cumulative call notice per milestone across recovery, with a final war
     env:{DB:{prepare:()=>({bind:sid=>({all:async()=>{
       assert.equal(sid,"root"); reads++;
       if(elapsed===3300) throw Error("accounting unavailable");
-      return {results:[{started_at:10000,attached:10000,detached:null,recorded_live:0,orchestrator:1}]};
+      return {results:[{started_at:10000,attached:10000,detached:null,recorded_live:0,orchestrator:1,
+        agents:elapsed===900 ? 0 : elapsed===1800 ? 0.002 : 2.5573}]};
     }})})}}});
   await voice.scheduleAlarm();
   assert.equal(alarm,Date.now()+1000);
@@ -132,6 +133,9 @@ test("one cumulative call notice per milestone across recovery, with a final war
   for(elapsed of [1800,2700,3300,3600]) await voice.sendCallNotice();
   assert.deepEqual(events,[15,30,45,55]);
   assert.equal(reads,4);
+  assert.doesNotMatch(speech[0],/Agent/);
+  assert.match(speech[1],/Agent inference added less than a cent/);
+  assert.match(speech[2],/Agent inference added about \$2\.56/);
   assert.match(speech[3],/55 minutes.*unavailable.*5 minutes.*call back/);
   voice.lastNoticeMinute=0;
   elapsed=3310;

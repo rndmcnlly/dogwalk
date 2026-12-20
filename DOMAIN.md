@@ -141,9 +141,9 @@ One file is in focus at a time. A Workspace video stays in the Sandbox; the Orch
 
 **Context:** Voice Interaction
 
-The cost so far is an estimate for this Voice Call, covering the Session Orchestrator, Voice Frontend and telephone connections. It excludes work requested through the call, including Agents, the Sandbox and web services. The User can ask at any time. An estimate taken mid-call cannot include the rest of the call or later bookkeeping.
+The cost of the Voice Call covers the Session Orchestrator, Voice Frontend and telephone connections. The User can ask at any time for this estimate, Agent inference and their combined cost. Agent inference counts increases reported across Agent Sessions while the call is attached. Reports can lag, and work can continue after hangup. Both estimates exclude Sandbox hosting and web services.
 
-The ordinary Voice Call has a one-hour limit. At 15, 30, 45 and 55 minutes the harness asks the Voice Frontend to say the elapsed time and cumulative estimate, or that the estimate is unavailable. The last notice also gives the remaining time and explains that the User can call back. Reconnecting within a Voice Call keeps its original clock. At the limit the call ends with a spoken explanation. A new call starts a new clock; ongoing Agent work continues.
+The ordinary Voice Call has a one-hour limit. At 15, 30, 45 and 55 minutes the harness asks the Voice Frontend to say the elapsed time and cumulative call estimate, or that the estimate is unavailable. It adds a separate amount for any recorded Agent inference. The last notice also gives the remaining time and explains that the User can call back. Reconnecting within a Voice Call keeps its original clock. At the limit the call ends with a spoken explanation. A new call starts a new clock; ongoing Agent work continues.
 
 ### Code Mode
 

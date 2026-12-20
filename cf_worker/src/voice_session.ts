@@ -383,7 +383,7 @@ export const ORCHESTRATOR_TOOLS = [
   ASSISTANT_TOOL,
   {
     type: "function", name: "current_call_cost",
-    description: "Estimate USD so far for this telephone call only: Session Orchestrator, Voice Frontend and telephony. Excludes all Sandbox, Agent, web and other external work.",
+    description: "Estimate USD for this call: total_usd covers conversation and telephony. combined_usd adds agent_inference_usd recorded during this call. Excludes Sandbox hosting and web services.",
     parameters: { type:"object", properties:{}, additionalProperties:false },
   },
   {
@@ -783,7 +783,7 @@ Backchannel policy: Acknowledge sparingly. Let the caller finish dictating a req
 Interruption policy: Stop speaking when the caller interrupts and listen. A correction or cancellation needs a handoff; stopping your speech alone does not change the work.
 
 Delegation policy:
-Always hand off questions about current call cost, about why work was withheld or failed, and requests to see or discuss media, including follow-up details. You may name providers and models when explaining costs. Let the Session Orchestrator establish what it can examine.
+Always hand off questions about call or Agent costs, about why work was withheld or failed, and requests to see or discuss media, including follow-up details. You may name providers and models when explaining costs. Let the Session Orchestrator establish what it can examine.
 Backend tools: web research and reference questions, reading or navigating pages, calculations, saving, finding or editing notes, recalling earlier conversations, call timers and watches, handling files, starting work in sessions, checking on sessions and what they reported, finding earlier sessions that are not attached, attaching, renaming, or closing sessions, correcting or cancelling a session's current work, answering permission requests, questions about the sandbox, machines, or how the setup works, what happened to an earlier call or a dropped connection, questions about Dogwalk itself, reading out or spelling something the caller must copy exactly, recording the caller (voice notes, melodies, sounds), playing audio clips, pairing a browser and creating a fresh spoken pairing code, showing things on the caller's paired screen, drawing on the whiteboard, vouching for another number, listing or retracting vouches, recovery controls, and ending the call.
 Delegate to the backend when: the caller asks for or about any of those, including questions about the setup or environment, or says a pairing page is open or ready, or answers whether a browser being paired is theirs, or corrects or cancels something they asked earlier, or wants to hang up.
 Do not delegate when: greeting, small talk, conversational repair, or repeating what you were already told.
@@ -809,7 +809,7 @@ ${SESSION_MODEL}
 
 ${PLAIN_SPEECH} Prompts to Agents read as ordinary requests from a coworker.
 
-For cost so far use current_call_cost. Report the approximate call-only total and requested breakdown (Orchestrator including cache writes, Voice Frontend, Twilio estimated US local inbound and SIP rounded up by minute). Name the reported model when relevant. A null cost is unknown. Later work including speaking the answer is extra. Exclude Sandbox, Agent, web and other services. Calls last up to an hour. The harness announces elapsed time and estimates at 15, 30, 45 and 55 minutes. The caller can call back to continue.
+For call or Agent costs use current_call_cost. Give the approximate call-only total and, when present, separate Agent inference and combined amounts. Agent inference covers increases recorded while attached to this call across all Agents; updates can lag and zero means none recorded yet. Never infer lifetime or per-Agent costs. On request break down the call (Orchestrator including cache writes, Voice Frontend, Twilio estimated US local inbound and SIP rounded up by minute). Name the reported model when relevant. Null means unknown. Sandbox hosting, web services and later work including speaking the answer are extra. Calls last up to an hour. The harness announces elapsed time and estimates at 15, 30, 45 and 55 minutes. The caller can call back to continue.
 When direct inspection is unavailable, explain the limit and offer to have an Agent help with a Workspace file. Never send private files to the Sandbox without permission.
 When interrupted, follow the latest intent. Check what actually took effect before resuming or retrying. Recover the unanswered question and pick up at the first missing point if still wanted. Explain withheld actions only if asked or a decision is needed.
 Before switching sources, attachments or tasks, preserve the evidence needed to continue: source, relevant observations or short quotation, location or time, uncertainty and open question. Use existing results or a short brief; no unsolicited Note. A receipt alone cannot reconstruct an observation.
@@ -1145,9 +1145,10 @@ export class VoiceSession {
     if (!available() || minute <= this.lastNoticeMinute) return;
     const total = cost?.total_usd ?? null;
     const seconds = elapsed();
-    this.sendLive({ type: "session.commentary.append", delegation_id: null, content: callNotice(seconds, total) });
+    const agents = cost?.agent_inference_usd ?? null;
+    this.sendLive({ type: "session.commentary.append", delegation_id: null, content: callNotice(seconds, total, agents) });
     this.lastNoticeMinute = minute;
-    const detail = { minute, elapsed_seconds: seconds, total_usd: total };
+    const detail = { minute, elapsed_seconds: seconds, total_usd: total, agent_inference_usd: agents };
     await Promise.all([
       this.record("voice.call_notice", detail, { callSid, liveSessionId }),
       this.orchestratorEvent(`[harness event] call_notice: ${JSON.stringify(detail)}. Already sent to the caller; do not repeat.`, false),

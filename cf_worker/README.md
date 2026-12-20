@@ -79,8 +79,11 @@ Orchestrator charges across models including prewarm, estimates GPT-Live from at
 floor of reported usage per leg, and adds a Twilio estimate. Assumptions:
 [US local inbound](https://www.twilio.com/en-us/voice/pricing/us) $0.0085 per
 minute plus $0.004 per SIP minute, [rounded up per leg](https://help.twilio.com/articles/223132307).
-No taxes, number rental, web services, Sandbox or Agent charges. The snapshot
-precedes the spoken answer. Keep this separate from the operator's spend ledger.
+This is `total_usd`. Ask “How much have the Agents spent?” for `agent_inference_usd`,
+the sum of `sandbox_agents` deltas attributed to this call. Updates can lag.
+`combined_usd` adds the two. Scheduled notices mention Agent inference separately
+when positive. All estimates exclude taxes, number rental, web services and
+Sandbox hosting. The snapshot precedes the spoken answer.
 Run `node --experimental-strip-types spend_test.ts` for the SQL and billing tests.
 
 The VoiceSession alarm schedules the same estimate at 15, 30, 45 and 55

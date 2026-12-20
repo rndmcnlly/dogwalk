@@ -137,12 +137,14 @@ const billedMinutes = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
 export const CALL_LIMIT_SECONDS = 60 * 60;
 export const CALL_NOTICE_MINUTES = [15, 30, 45, CALL_LIMIT_SECONDS / 60 - 5];
 
-export function callNotice(elapsed: number, total: number | null): string {
-  const cost = total === null ? "The cost estimate is unavailable."
+export function callNotice(elapsed: number, total: number | null, agents: number | null): string {
+  const cost = total === null ? "The call cost estimate is unavailable."
     : `The estimated cost for the call alone so far is $${total.toFixed(2)}.`;
+  const extra = agents !== null && agents > 0
+    ? ` Agent inference added ${agents < 0.01 ? "less than a cent" : `about $${agents.toFixed(2)}`} so far.` : "";
   const left = Math.ceil((CALL_LIMIT_SECONDS - elapsed) / 60);
   const ending = left <= 5 ? ` ${left <= 1 ? "Less than a minute" : `About ${left} minutes`} left before the one-hour limit. You can call back to continue.` : "";
-  return `We're ${Math.floor(elapsed / 60)} minutes into this call. ${cost}${ending}`;
+  return `We're ${Math.floor(elapsed / 60)} minutes into this call. ${cost}${extra}${ending}`;
 }
 
 // Read-only snapshot for the active caller. The webhook and Live attach/detach
@@ -164,12 +166,14 @@ export async function currentCallCost(env: Env, callSid: string) {
     SELECT started_at, MIN(attached) AS attached, MAX(detached) AS detached,
            COALESCE(SUM(usd), 0) AS recorded_live,
            (SELECT COALESCE(SUM(usd), 0) FROM spend WHERE call_sid = ?1
-             AND component = 'orchestrator') AS orchestrator
+             AND component = 'orchestrator') AS orchestrator,
+           (SELECT COALESCE(SUM(usd), 0) FROM spend WHERE call_sid = ?1
+             AND component = 'sandbox_agents') AS agents
     FROM voice_calls LEFT JOIN sessions ON 1
     WHERE call_sid = ?1 AND ended_at IS NULL
     GROUP BY started_at, session_id ORDER BY attached DESC
   `).bind(callSid).all<{
-    started_at: number; attached: number | null; detached: number | null; recorded_live: number; orchestrator: number;
+    started_at: number; attached: number | null; detached: number | null; recorded_live: number; orchestrator: number; agents: number;
   }>();
   const call = rows.results[0];
   if (!call) throw new Error("Active call cost unavailable");
@@ -194,10 +198,13 @@ export async function currentCallCost(env: Env, callSid: string) {
   }
   const {model, priceModel} = orchestratorEndpoint(env);
   const priced = priceModel && Object.hasOwn(TOKEN_PRICES,priceModel);
+  const conversation = call.orchestrator + live + twilio;
   return {
     elapsed_seconds: elapsed, orchestrator_model: model, orchestrator_usd: priced ? round(call.orchestrator) : null,
     voice_frontend_usd: round(live), twilio_usd: round(twilio),
-    total_usd: priced ? round(call.orchestrator + live + twilio) : null,
+    total_usd: priced ? round(conversation) : null,
+    agent_inference_usd: round(call.agents),
+    combined_usd: priced ? round(conversation + call.agents) : null,
   };
 }
 
