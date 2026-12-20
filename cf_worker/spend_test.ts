@@ -58,22 +58,23 @@ const spend = db.prepare("INSERT INTO spend (call_sid, ts, component, usd, detai
 const clock = Date.now;
 try {
   Date.now = () => 101_000;
-  assert.equal((await currentCallCost(env, "root")).gpt_live_usd, 0.0008);
+  env.ORCHESTRATOR_MODEL = "gpt-6.2-sol";
+  assert.equal((await currentCallCost(env, "root")).voice_frontend_usd, 0.0008);
   activity.run(101, "voice.live.attached", "first");
   assert.deepEqual(await currentCallCost(env, "root"), {
-    elapsed_seconds: 1, astra_usd: 0, gpt_live_usd: 0, twilio_usd: 0.0125, total_usd: 0.0125,
+    elapsed_seconds: 1, orchestrator_model:"gpt-6.2-sol", orchestrator_usd: 0, voice_frontend_usd: 0, twilio_usd: 0.0125, total_usd: 0.0125,
   });
   for (const purpose of ["prewarm", "greeting", "step", "memory"]) {
     spend.run("root", "orchestrator", 0.01, JSON.stringify({ model: "gpt-6.3-astra", purpose }));
   }
   spend.run("other", "orchestrator", 10, '{"model":"gpt-6.3-astra"}');
-  spend.run("root", "orchestrator", 10, '{"model":"gpt-6.1-terra"}');
+  spend.run("root", "orchestrator", 0.01, '{"model":"gpt-6.2-sol"}');
   spend.run("root", "sandbox_agents", 10, null);
   spend.run("root", "baseline", 10, null);
   for (const seconds of [10, 20]) spend.run("root", "voice_frontend", liveCost(seconds), '{"live_session_id":"first"}');
   Date.now = () => 161_000; // 61 seconds inbound, exactly one minute on SIP.
   assert.deepEqual(await currentCallCost(env, "root"), {
-    elapsed_seconds: 61, astra_usd: 0.04, gpt_live_usd: 0.05, twilio_usd: 0.021, total_usd: 0.111,
+    elapsed_seconds: 61, orchestrator_model:"gpt-6.2-sol", orchestrator_usd: 0.05, voice_frontend_usd: 0.05, twilio_usd: 0.021, total_usd: 0.121,
   });
   Date.now = () => 162_000;
   assert.equal((await currentCallCost(env, "root")).twilio_usd, 0.025);
@@ -81,10 +82,14 @@ try {
   activity.run(180, "voice.live.attached", "second");
   Date.now = () => 190_000; // 71 Live seconds, three SIP minutes, two inbound minutes.
   assert.deepEqual(await currentCallCost(env, "root"), {
-    elapsed_seconds: 90, astra_usd: 0.04, gpt_live_usd: 0.0592, twilio_usd: 0.029, total_usd: 0.1282,
+    elapsed_seconds: 90, orchestrator_model:"gpt-6.2-sol", orchestrator_usd: 0.05, voice_frontend_usd: 0.0592, twilio_usd: 0.029, total_usd: 0.1382,
   });
   spend.run("root", "voice_frontend", liveCost(11), '{"live_session_id":"second"}');
-  assert.equal((await currentCallCost(env, "root")).gpt_live_usd, 0.06);
+  assert.equal((await currentCallCost(env, "root")).voice_frontend_usd, 0.06);
+  env.ORCHESTRATOR_API_BASE = "https://example.org/v1";
+  assert.equal((await currentCallCost(env,"root")).orchestrator_usd,null);
+  env.ORCHESTRATOR_MODEL = "unknown";
+  assert.equal((await currentCallCost(env,"root")).total_usd,null);
   await assert.rejects(currentCallCost(env, "other"), /unavailable/);
   db.exec("UPDATE voice_calls SET ended_at = 190");
   await assert.rejects(currentCallCost(env, "root"), /unavailable/);

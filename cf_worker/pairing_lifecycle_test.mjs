@@ -8,32 +8,53 @@ import { stripTypeScriptTypes } from "node:module";
 import { ACCESS_COMPONENTS, boardElements, UPLOAD_LIMITS, uploadFolder } from "./src/board_images.ts";
 
 const source = readFileSync(new URL("src/voice_session.ts", import.meta.url), "utf8");
-test("production Responses defaults use Astra low and its supported default reasoning context", () => {
-  const endpoint = source.slice(source.indexOf("function orchestratorEndpoint("), source.indexOf("\n}", source.indexOf("function orchestratorEndpoint(")) + 2);
-  const start = source.indexOf("  private orchestratorRequestBody(");
-  const method = source.slice(start, source.indexOf("\n  }", start) + 4);
-  const code = stripTypeScriptTypes(`${endpoint}\nnew class {
-    env = {}; pinnedMemory() { return [{role:"developer",content:"memory"}]; }
-    ${method}
-  }()`);
-  const worker = vm.runInNewContext(code, { URL, ORCHESTRATOR_INSTRUCTIONS:"test", ORCHESTRATOR_TOOLS:[], isOpenAiHost: () => true });
+import { build } from "esbuild";
+import catalog from "./src/orchestrator_models.json" with {type:"json"};
+import { orchestratorEndpoint } from "./src/orchestrator_adapter.ts";
+test("Responses profiles select supported tools and preserve the prewarmed prefix", async () => {
+  const {outputFiles} = await build({absWorkingDir:import.meta.dirname,entryPoints:["src/voice_session.ts"],
+    bundle:true,write:false,format:"esm",loader:{".pcm":"binary",".md":"text"}});
+  const {VoiceSession} = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString("base64")}`);
+  const worker = Object.assign(Object.create(VoiceSession.prototype), {
+    env:{}, pinnedMemory() { return [{role:"developer",content:"memory"}]; }
+  });
+  for (const [model,entry] of Object.entries(catalog.openai.models)) {
+    worker.env = {ORCHESTRATOR_MODEL:model};
+    const endpoint = orchestratorEndpoint(worker.env);
+    assert(endpoint.features.has("websocket") && endpoint.features.has("prewarm"));
+    const req = worker.orchestratorRequestBody([], {});
+    assert.equal(req.model,model);
+    const formats = req.tools.find(t=>t.name==="inspect_media").description;
+    assert.match(formats,/PNG.*PDF/);
+    assert.equal(formats.includes("WAV"),!!entry.features?.includes("audio"));
+    assert.equal(formats.includes("MP4"),!!entry.features?.includes("video"));
+    if (!entry.features?.includes("audio")) await assert.rejects(worker.inspectMedia("a.wav",0),/cannot inspect audio/);
+  }
+  assert.throws(()=>orchestratorEndpoint({ORCHESTRATOR_MODEL:"unknown"}), /Unsupported/);
+  worker.env = {ORCHESTRATOR_API_BASE:"https://example.org/v1", ORCHESTRATOR_MODEL:catalog.defaultModel};
+  const portable = worker.orchestratorRequestBody([{type:"reasoning",encrypted_content:"private"}],{});
+  assert(!portable.tools.some(t=>t.name==="inspect_media"));
+  assert.deepEqual(portable.input,[{role:"developer",content:"memory"}]);
+  assert(!portable.instructions.includes("inspect_media"));
+  assert(!portable.include && !portable.reasoning && !portable.prompt_cache_options);
+  worker.env = {};
   const history = [{role:"user", content:"first"}];
   const body = worker.orchestratorRequestBody(history, {}, "activity 1");
-  assert.equal(body.model, "gpt-6.3-astra");
-  assert.equal(body.reasoning.effort, "low");
+  assert.equal(body.model, catalog.defaultModel);
+  assert.equal(body.reasoning.effort, catalog.defaultEffort);
   assert(!("context" in body.reasoning));
   assert.equal(body.store, false);
   assert(body.include.includes("reasoning.encrypted_content"));
   assert(!("instructions" in body));
   assert.equal(body.input[0].role, "developer");
-  assert.equal(body.input[0].content[0].text, "test");
+  assert.match(body.input[0].content[0].text, /Session Orchestrator/);
   assert.equal(body.input[0].content[0].prompt_cache_breakpoint.mode, "explicit");
   const warm = worker.orchestratorRequestBody([], {prompt_cache_options:{prewarm:true}});
   assert.equal(warm.prompt_cache_options.prewarm, true);
   assert.equal(warm.prompt_cache_options.mode, "explicit");
   assert.equal(warm.store, false);
   assert.deepEqual(warm.input,body.input.slice(0,1));
-  assert.equal(warm.tools,body.tools);
+  assert.deepEqual(warm.tools,body.tools);
   assert(!("prewarm" in body.prompt_cache_options));
   assert.equal(body.input[1].content, "memory");
   assert.equal(body.input[2].content[0].prompt_cache_breakpoint.mode, "explicit");

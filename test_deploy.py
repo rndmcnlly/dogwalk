@@ -12,8 +12,14 @@ class Deployment(unittest.TestCase):
         config = tomllib.loads((deploy.ROOT / "cf_worker/wrangler.toml").read_text())["vars"]
         def check(**changes):
             deploy.check_config(config | changes, "dogwalk-agent-20261218-v2", "us-east-ash-1")
-        self.assertEqual((config["ORCHESTRATOR_MODEL"], config["ORCHESTRATOR_REASONING_EFFORT"]),
-                         ("gpt-6.3-astra", "low"))
+        catalog = json.loads((deploy.ROOT / "cf_worker/src/orchestrator_models.json").read_text())
+        for model in catalog["openai"]["models"]:
+            check(ORCHESTRATOR_MODEL=model, ORCHESTRATOR_REASONING_EFFORT="low")
+        with self.assertRaises(SystemExit):
+            check(ORCHESTRATOR_MODEL="gpt-6.3-astra-unknown")
+        with self.assertRaises(SystemExit):
+            check(ORCHESTRATOR_REASONING_EFFORT="unsupported")
+        check(ORCHESTRATOR_MODEL="local", ORCHESTRATOR_API_BASE="https://example.org/v1")
         sandbox = json.loads((deploy.ROOT / "sandbox_opencode.json").read_text())
         self.assertEqual(sandbox["model"], "openai/gpt-6.1-terra")
         self.assertEqual(sandbox["agents"], {"title": {"model": "openai/gpt-6-luna"}})

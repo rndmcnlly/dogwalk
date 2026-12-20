@@ -65,8 +65,8 @@ The Worker keeps its own estimate in the D1 `spend` table (`src/spend.ts`): each
 Memory-writer, and greeting request priced from its Responses usage (cached and cache-write
 tokens included), GPT-Live seconds as `session.usage.updated` reports them, and each increase
 in an Agent Session's OpenCode cost, attributed to the call attached at the time (or none,
-for Agent work after hangup). Prices are a table in `spend.ts`; update it when OpenAI's
-change. Laptop probes are not in the ledger but do count against the project limit, so the
+for Agent work after hangup). Update `src/orchestrator_models.json` and the voice rates in
+`src/spend.ts` when prices change. Laptop probes count only against the project limit, so the
 Platform stays the authority. `playtest.py` shows a call's cost by component in its stats and
 `--spend` totals by day; the Diagnostics header shows today and the month; the Opening says
 how much of the budget is used once the month passes 75%; and a refused accept names the budget
@@ -75,7 +75,7 @@ carries in the $58.45 the Platform showed for November before the ledger existed
 
 Ask “What has this call cost so far?” or “How much of that was Astra?”
 `current_call_cost` scopes the query to the attached Call SID. It sums recorded
-Astra charges including prewarm, estimates GPT-Live from attached time with a
+Orchestrator charges across models including prewarm, estimates GPT-Live from attached time with a
 floor of reported usage per leg, and adds a Twilio estimate. Assumptions:
 [US local inbound](https://www.twilio.com/en-us/voice/pricing/us) $0.0085 per
 minute plus $0.004 per SIP minute, [rounded up per leg](https://help.twilio.com/articles/223132307).
@@ -327,7 +327,7 @@ suites. Use `delegation_probe.py --only reference,note,chitchat` to check the
 Voice Frontend independently of the Orchestrator.
 
 The execute tool exposes the static declarations in `src/assistant.ts` to both
-Astra and the checker. A private Worker checks the whole async function body
+the Orchestrator and the checker. A private Worker checks the whole async function body
 with the JS compiler (TypeScript 5.9, distinct from the repo's TS 7 build),
 then runs emitted JS in Psychoscript. Host getters suspend guest operations
 over service RPC. The voice isolate keeps the credentials and validates each
@@ -363,7 +363,7 @@ or context cut past the receipt, reopen the file to examine it again.
 - PNG, JPEG, WebP, static GIF, PDF, WAV, MP3, M4A and OGG: 4 MiB per file.
   PDF uses HTTPS because WebSocket rejected `input_file` in a live probe.
   Personal recordings supply up to 30 seconds from `start_seconds` locally.
-- Workspace MP4, MOV, M4V and WebM: Astra gets a client video reference.
+- Workspace MP4, MOV, M4V and WebM: a video-capable model gets a client video reference.
   With the native `video_read` tool it requests metadata, timestamped frames
   or audio. `src/video_read.ts` runs FFmpeg in the Sandbox. Per read: 60 s,
   64 frames, 32 megapixels, 2 MiB JSON. Per attachment: 12 calls and 8 million
@@ -457,7 +457,33 @@ Run `node --test cf_worker/current_activity_test.mjs` from the repo root for
 the event replays. `run_fast_feedback` in `voice_session_test.py` counts
 Responses requests and gateway reads using local mocks.
 
-On OpenAI GPT-6.3 Astra, fixed instructions lead `input` as a developer
+### Selecting the Session Orchestrator
+
+Change `ORCHESTRATOR_MODEL` in `wrangler.toml` and redeploy. The Worker and
+`deploy.py` validate OpenAI IDs and reasoning effort against
+`src/orchestrator_models.json`. The catalog records the subset Dogwalk supports.
+The Voice Frontend and Agent configuration are independent.
+
+On 2026-12-19 all eleven listed models at low effort reused 1,266 of 1,266
+prewarmed tokens on a WebSocket continuation, identified a blue background
+and accepted an inline PDF over HTTPS. All accepted Dogwalk's tool definitions.
+Only GPT-6.3 Astra has [audio](https://developers.openai.com/api/docs/guides/audio-understanding)
+and [client video reads](https://developers.openai.com/api/docs/guides/tools-video-understanding)
+enabled. GPT-6.2 Sol rejected both. Probe new models before adding them.
+Run `node --test pairing_lifecycle_test.mjs` to check request construction.
+
+For another Responses-compatible service, set `ORCHESTRATOR_API_BASE`, its
+model ID and its own `ORCHESTRATOR_API_KEY` together. Remove the reasoning
+effort variable if unsupported. Review permission to share retained conversation
+and Memory with that service first. The HTTP adapter omits encrypted reasoning
+replay, prewarming, explicit caching and direct media. An unpriced service
+returns unknown Orchestrator and total call costs. Set `ORCHESTRATOR_PRICE_MODEL`
+only when a listed model's rates apply, as in the local integration mock.
+Other protocols still require an adapter.
+
+### Prompt caching and transport
+
+With explicit caching, fixed instructions lead `input` as a developer
 message. [Top-level instructions](https://developers.openai.com/api/docs/guides/prompt-caching)
 would be billed fresh after the conversation. On `/prepare`, the Durable Object
 sends `prompt_cache_options: {mode:"explicit", prewarm:true}` with `store:false`
@@ -474,7 +500,7 @@ as Current Activity changes. Check `orchestrator.model`:
 cached tokens should grow with history and writes should cover recent additions.
 An `unavailable` comparison alone says nothing about reuse.
 
-**Responses WebSocket.** OpenAI Astra uses one sequential stream, beginning
+**Responses WebSocket.** The OpenAI adapter uses one sequential stream, beginning
 with prewarm. Each `response.create` repeats settings and tools, sends
 `previous_response_id` and adds only new input items, including the latest
 Activity. `store:false` throughout. Old snapshots remain visible on that stream
@@ -510,9 +536,6 @@ or `orchestrator.compaction.failed`; a call still attached gets
 starts compacted. The context backstop stays a synchronous mechanical cut at
 150,000 input tokens: it writes no Memory and needs no model, and a cut past a
 running compaction's anchor leaves that compaction nothing to cut.
-`ORCHESTRATOR_API_BASE` and `ORCHESTRATOR_API_KEY` (required: the `dogwalk-orchestrator`
-key, see OpenAI Keys and Budget) can point it at any compatible endpoint; the spend ledger
-prices only the models in `src/spend.ts`.
 
 [Astra's model card](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
 lists a 1,050,000-token window, 922,000 maximum input and 128,000 maximum output.

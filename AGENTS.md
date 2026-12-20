@@ -14,9 +14,22 @@ Dogwalk's central promise is access to a highly capable team of agents, and thro
 
 When weighing a feature or architecture change, ask: does this make more capability available through an ordinary call, or does it move a new burden onto the caller?
 
+## Provider independence
+
+OpenAI is a temporary convenience for rapid development. Replace it as soon
+as a realistic alternative preserves the ordinary-telephone experience. This
+applies to both the Voice Frontend and the Session Orchestrator, and to
+inference used by Agents. Preserve the ability to replace them independently.
+Speak in domain roles. Keep provider protocols, model IDs, prices and feature
+checks at adapter and configuration boundaries. Model selection should be a
+configuration change. Validate against a supported list, never one preferred
+model. Probe actual capabilities before enabling them, and keep unsupported
+tools out of model prompts. Avoid new dependencies on provider-retained state
+or provider-hosted files. Keep local history sufficient to reconstruct a call.
+
 ## Deployment and Development
 
-Code Mode: see `cf_worker/README.md`. Keep tool declarations static for Astra caching. Check all host requests at runtime; TypeScript only assists program generation. Run `npm run test:assistant` in `cf_worker/` before the integration suites. Build and deploy the private Worker before the voice service.
+Code Mode: see `cf_worker/README.md`. Keep tool declarations stable within each model profile for prompt caching. Check all host requests at runtime; TypeScript only assists program generation. Run `npm run test:assistant` in `cf_worker/` before the integration suites. Build and deploy the private Worker before the voice service.
 
 Twilio PSTN calls pass Cloudflare access checks and reach OpenAI GPT-Live over secure SIP. A client-delegation sideband connects the Voice Frontend to the User-keyed Durable Object running the Session Orchestrator. For Agent work it connects on demand over HTTP and an event WebSocket to the Daytona-hosted Agent Gateway, which supervises the Sandbox's shared OpenCode service (`opencode serve --service`) and proxies its native API. Agent work lives in that service, so it outlives the connection, a deploy, and Durable Object eviction. `orchestrator_spike.py` is a text-only harness for judging Orchestrator behavior against a local `opencode serve`.
 

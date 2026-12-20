@@ -4,19 +4,13 @@
 // Provider limits apply independently; direct use outside the Worker can escape the ledger.
 
 import type { Env } from "./types";
+import { orchestratorEndpoint } from "./orchestrator_adapter.ts";
+import catalog from "./orchestrator_models.json" with {type:"json"};
 
 export type SpendComponent = "voice_frontend" | "orchestrator" | "sandbox_agents" | "baseline";
 
-// USD per 1M tokens, Standard tier. Astra and Terra checked 2026-12-18:
-// https://developers.openai.com/api/docs/models/gpt-6.3-astra
-// https://developers.openai.com/api/docs/models/gpt-6.1-terra
-// A 30-minute cache write costs 1.25x input and a 12-hour write 2.5x; cached_tokens excludes writes.
-const TOKEN_PRICES: Record<string, { input: number; cached: number; output: number }> = {
-  "gpt-6.3-astra": { input: 8, cached: 0.4, output: 40 },
-  "gpt-6.1-sol": { input: 2.0, cached: 0.1, output: 10.0 },
-  "gpt-6.1-terra": { input: 1.0, cached: 0.05, output: 5.0 },
-  "gpt-6-luna": { input: 0.1, cached: 0.01, output: 0.5 },
-};
+// Standard USD per million tokens, checked against each model card 2026-12-19.
+const TOKEN_PRICES = catalog.openai.models;
 // GPT-Live bills SIP calls per second of session, without rounding to a minute.
 const LIVE_USD_PER_SECOND = 0.05 / 60;
 
@@ -46,13 +40,12 @@ export function responseUsage(usage: unknown): Record<string, unknown> | null {
 }
 
 // What one Responses API call cost, or null for a model with no known price.
-export function tokenCost(model: string, usage: Record<string, any> | null): number | null {
-  if (!usage) return null;
+export function tokenCost(model: string | undefined, usage: Record<string, any> | null): number | null {
+  if (!usage || !model) return null;
   // Long-context pricing applies to the entire request, including cache reads and writes.
-  const price = TOKEN_PRICES[model];
-  if (!price) return null;
-  const long = ["gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-luna"].includes(model)
-    && count(usage.input_tokens) > 272_000;
+  if (!Object.hasOwn(TOKEN_PRICES, model)) return null;
+  const price = TOKEN_PRICES[model as keyof typeof TOKEN_PRICES];
+  const long = count(usage.input_tokens) > catalog.openai.longContextAbove;
   const details = usage.input_tokens_details ?? {};
   const cached = count(details.cached_tokens), writes = count(details.cache_write_tokens);
   const ttl = details.cache_write_tokens_details;
@@ -160,12 +153,12 @@ export async function currentCallCost(env: Env, callSid: string) {
     SELECT started_at, MIN(attached) AS attached, MAX(detached) AS detached,
            COALESCE(SUM(usd), 0) AS recorded_live,
            (SELECT COALESCE(SUM(usd), 0) FROM spend WHERE call_sid = ?1
-             AND component = 'orchestrator' AND json_extract(detail, '$.model') = 'gpt-6.3-astra') AS astra
+             AND component = 'orchestrator') AS orchestrator
     FROM voice_calls LEFT JOIN sessions ON 1
     WHERE call_sid = ?1 AND ended_at IS NULL
     GROUP BY started_at, session_id ORDER BY attached DESC
   `).bind(callSid).all<{
-    started_at: number; attached: number | null; detached: number | null; recorded_live: number; astra: number;
+    started_at: number; attached: number | null; detached: number | null; recorded_live: number; orchestrator: number;
   }>();
   const call = rows.results[0];
   if (!call) throw new Error("Active call cost unavailable");
@@ -188,9 +181,12 @@ export async function currentCallCost(env: Env, callSid: string) {
     if (start !== null) end = start;
     if (start !== null || usd > 0) twilio += billedMinutes(seconds) * SIP_USD_PER_MINUTE;
   }
+  const {model, priceModel} = orchestratorEndpoint(env);
+  const priced = priceModel && Object.hasOwn(TOKEN_PRICES,priceModel);
   return {
-    elapsed_seconds: elapsed, astra_usd: round(call.astra), gpt_live_usd: round(live),
-    twilio_usd: round(twilio), total_usd: round(call.astra + live + twilio),
+    elapsed_seconds: elapsed, orchestrator_model: model, orchestrator_usd: priced ? round(call.orchestrator) : null,
+    voice_frontend_usd: round(live), twilio_usd: round(twilio),
+    total_usd: priced ? round(call.orchestrator + live + twilio) : null,
   };
 }
 

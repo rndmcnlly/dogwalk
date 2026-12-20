@@ -41,6 +41,7 @@ import sys
 import time
 import tomllib
 import urllib.request
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -55,6 +56,19 @@ def daytona_client():
 
 
 def check_config(config, image_name, region):
+    catalog = json.loads((ROOT / "cf_worker/src/orchestrator_models.json").read_text())
+    endpoint = urllib.parse.urlsplit(config.get("ORCHESTRATOR_API_BASE", catalog["openai"]["base"]))
+    default = urllib.parse.urlsplit(catalog["openai"]["base"])
+    if not endpoint.hostname or endpoint.scheme not in ("http", "https"):
+        sys.exit("refusing to deploy: invalid Orchestrator endpoint")
+    if endpoint.scheme == default.scheme and endpoint.hostname == default.hostname and endpoint.port in (None, 443):
+        model = config.get("ORCHESTRATOR_MODEL", catalog["defaultModel"])
+        entry = catalog["openai"]["models"].get(model)
+        if not entry:
+            sys.exit(f"refusing to deploy: unsupported Orchestrator model {model}")
+        if config.get("ORCHESTRATOR_REASONING_EFFORT", catalog["defaultEffort"]) not in (
+                catalog["efforts"] + entry.get("efforts", [])):
+            sys.exit(f"refusing to deploy: unsupported reasoning effort for {model}")
     if config["DAYTONA_IMAGE"] != image_name or config["DAYTONA_REGION"] != region:
         sys.exit("refusing to deploy: build and select the current guest-capable image in its home region")
     if config["DAYTONA_AGENT_SECRET"] != "DOGWALK_OPENAI_API_KEY":
