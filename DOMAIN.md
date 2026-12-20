@@ -594,7 +594,7 @@ A simple Handoff can end with a deterministic admission acknowledgment. When the
 
 The one Managed Session, if any, eligible for Progress Beat narration during a Voice Call. Beginning a Prompt Turn follows that session; following another replaces it; Stop Following ends narration while local observation continues. Following lasts for one Voice Call and survives the followed session's Prompt Turn ending.
 
-Following observes; it never directs the Agent.
+Following gives the Voice Agent discretion to narrate developments within a Prompt Turn. It never directs the Agent. All attached sessions contribute to Turn History, including those the User never followed.
 
 **Not:** A session state, a lock, or Attention.
 
@@ -617,6 +617,16 @@ A Managed Session that is not followed asking for the Voice Agent's attention: a
 **Context:** Session Management and Voice Interaction
 
 A concise result projected from Agent messages and the Prompt Turn outcome for the Voice Agent to relay. A Report may state that a turn stopped without establishing success. It must not erase the outcome or failure state from the underlying Turn Result.
+
+### Turn History
+
+**Context:** Session Management and Voice Interaction
+
+A chronological account of what Dogwalk observed during one Prompt Turn, available for retrospective narration from the User's local projection even when the Sandbox is asleep. A Report tells the User how the work ended. The Turn History also explains what happened along the way. Following controls spontaneous narration; it has no bearing on retention.
+
+Include the assignment when known, delivered Steering, changes of plan, substantive interim remarks, grouped operations, evidence of edits, Attention Requests and their observed resolutions, gaps, outcome and retained Agent text. A Redirect remains in the same history. An Agent remark is a claim. An edit tool completing is evidence about the paths it named, never an exhaustive diff. A successful command invocation alone cannot establish a passing test suite. Record missing coverage explicitly and keep private reasoning out.
+
+Turn Histories belong to the User, independently of Compaction, Managed Session closure and Sandbox replacement. The Alias is recorded at turn end. A renamed or reattached session finds its own turns by Agent Session identity. A historical Alias may name more than one session. When observation ends without a known outcome, an incomplete account records that uncertainty without inventing a Turn Result.
 
 ### Turn Result
 

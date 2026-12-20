@@ -730,6 +730,16 @@ ORCHESTRATOR_SCRIPT = [
                                           prompt="Check formatting.", feedback="notify")]),
     ("[handoff del-status]", lambda ctx: [call("fast-status", "say", text="Dozer is running a command.",
                                               delegation_id="del-status", continues=False)]),
+    # Recall the first call after two failures and an unfollowed turn on the second call.
+    ("[handoff del-s1]", lambda ctx: [call("turn-recall", "execute", source="""
+        const turns = sessions.get("Juniper").turns
+        const [first] = turns.list(2)
+        const background = sessions.get("Dozer").turns.latest()
+        if (!first) return null
+        return [turns.latest()?.assignment, first.alias, first.outcome, first.assignment,
+                first.changes(), first.report(), history.turns("Dozer", 1)[0]?.report(),
+                background?.history().map(e => [e.kind, e.text, e.at])]
+    """)]),
     # Steering: additions and corrections interrupt and resume at once, and
     # cancelling withdraws steering the Agent has not read.
     ("[handoff del-s1]", lambda ctx: [call("s1-begin", "begin_prompt_turn", alias="Juniper", prompt=STEER_PROMPT)]),
@@ -871,7 +881,7 @@ ACCESS_PROGRAM = (
 )
 STEP_IDS = [
     "wrong-type", "native",
-    "fast", "fast-status",
+    "fast", "fast-status", "turn-recall",
     "cs-brief", "cs-create", "cs-list", "dr-brief", "h1-brief", "h1-create", "h1-begin", "h1-say-url", "h1-say",
     "ts-say", "h2-inspect", "h2-unfollow", "h2-say", "f-begin", "f-inspect", "o-begin", "o-inspect",
     "h3-discover", "h3-load", "h3-retag", "h3-close", "h3-list",
@@ -2821,6 +2831,12 @@ async def run_turn_control(mocks: SocketMocks, sid: str, beats) -> None:
     steer = await agent.next_request(lambda item: (item["body"] or {}).get("text") == STEER_GUIDANCE)
     assert (steer["path"], steer["body"]) == (f"/api/session/{sid}/prompt", {"text": STEER_GUIDANCE, "delivery": "steer"}), steer
     await wait_for(outputs_back("s1-steer"), 10)
+    recall = OrchestratorMock.tool_output("turn-recall")
+    assert recall["ok"], recall
+    latest, alias, outcome, assignment, changes, report, away, evidence = recall["value"]
+    assert (latest, alias, outcome, assignment) == (OOM_PROMPT, "Juniper", "completed", AGENT_PROMPT), recall
+    assert "artifact.txt" in changes and "Bridge report complete." in report and AWAY_REPORT in away, recall
+    assert any(kind and at and "command" in text.lower() for kind, text, at in evidence), recall
     assert OrchestratorMock.tool_output("s1-steer")["when"] == "now"
     [i] = requested(agent, "POST", f"/api/session/{sid}/interrupt")
     assert agent.seen[i]["query"] == {"resume": "true"} and not agent.inbox.get(sid)

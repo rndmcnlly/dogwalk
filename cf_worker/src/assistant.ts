@@ -2,6 +2,7 @@ import { NOTE_PRELUDE, NOTE_TYPES } from "./notebook";
 import { FILE_PRELUDE, FILE_TYPES } from "./walker_files";
 import { WEB_PRELUDE, WEB_TYPES } from "./walker_web";
 import { WATCH_PRELUDE, WATCH_TYPES } from "./walker_watches";
+import { TURN_PRELUDE, TURN_TYPES } from "./turn_history";
 
 // Keep these static: the same prefix serves a step, the Memory writer and the
 // next greeting. No live observations, user content or per-call handles here.
@@ -15,7 +16,11 @@ interface SessionInfo {
 interface Session extends SessionInfo {
   prompt(brief: string): { alias: string; admission_uncertain?: boolean; note: string };
 }
-declare const sessions: { list(): SessionInfo[] }; // local observations, may be stale
+declare const sessions: {
+  list(): SessionInfo[];
+  /** Local only. Finished turns newest first, four per page, even after a rename. */
+  get(alias: string): SessionInfo & { turns: LocalTurns };
+};
 declare function getSandbox(): Promise<{
   sessions: {
     get(alias: string): Session;
@@ -34,8 +39,8 @@ async function getSandbox() {
   } };
 }`
 
-export const ASSISTANT_TYPES = [NOTE_TYPES, WEB_TYPES, WATCH_TYPES, FILE_TYPES, SESSION_TYPES].join("\n");
-export const ASSISTANT_PRELUDE = [NOTE_PRELUDE, WEB_PRELUDE, WATCH_PRELUDE, FILE_PRELUDE, SESSION_PRELUDE].join("\n");
+export const ASSISTANT_TYPES = [NOTE_TYPES, WEB_TYPES, WATCH_TYPES, FILE_TYPES, SESSION_TYPES, TURN_TYPES].join("\n");
+export const ASSISTANT_PRELUDE = [NOTE_PRELUDE, WEB_PRELUDE, WATCH_PRELUDE, FILE_PRELUDE, SESSION_PRELUDE, TURN_PRELUDE].join("\n");
 
 export const ASSISTANT_TOOL = {
   type: "function", name: "execute",

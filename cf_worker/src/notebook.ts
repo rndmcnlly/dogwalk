@@ -12,6 +12,9 @@ declare const notebook: {
   remove(id: string, revision: number): boolean;
 };
 declare const history: {
+  /** Last 256 finished turns across sessions, newest first, four per page. Optional alias at turn end, including closed sessions and reused aliases. */
+  turns(alias?: string, offset?: number): Turn[];
+  turn(id: string): Turn;
   calls(sinceISO?: string, beforeISO?: string): Conversation[]; // up to ten retained voice sessions, newest first
   read(ended: string, offset?: number): Excerpt[]; // ten entries starting at index offset
   search(words: string, sinceISO?: string): (Excerpt & {ended: string})[];

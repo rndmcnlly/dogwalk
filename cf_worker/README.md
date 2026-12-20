@@ -377,6 +377,23 @@ arrive mid-loop are injected before its next model call, so corrections steer
 work in flight. Its context persists in Durable Object storage across calls;
 between calls, events accumulate but the model does not run.
 
+**Turn History.** The User's SQLite storage retains the last 256 observed turn
+endings across all sessions. This begins with deployment; there is no import of
+earlier Agent logs. `src/turn_history.ts` records developments before the live
+Activity list rolls over. Repeated operations share a count and sample paths.
+At most 128 chronological entries and 256 distinct edit paths survive per turn.
+Under pressure, routine reads go first. Individual remarks and tool descriptions
+are bounded; `partial` flags observation gaps or truncation, and `omitted` counts
+evicted entries. `report()` reads the retained tail of Agent text (64,000
+characters). No extra inference runs when recording or finishing a turn.
+
+Use `sessions.get("Fern").turns.latest()` across renames or `history.turns("Fern")`
+for an alias at completion, including closed sessions. `history.turn(id)` reopens
+one record. Page through `history()`, `changes()` and `report()` by advancing
+the offset by the returned length. Only return relevant excerpts to the model.
+No lookup requires the Agent Gateway. `node turn_history_test.mjs` in `cf_worker/`
+reconstructs a VoiceSession and runs real Code Mode RPC without a Sandbox.
+
 **Current Activity.** Each Responses step gets one request-local snapshot of up
 to eight attached sessions (Followed first, then running). `omitted` counts
 the rest. Inspection can supply more detail locally. Following controls

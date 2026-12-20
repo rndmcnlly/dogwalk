@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "wrangler dev -c wrangler.toml -c wrangler.walker.toml",
     "deploy": "wrangler deploy -c wrangler.walker.toml && wrangler deploy",
-    "test:assistant": "node walker_runtime_test.mjs && node personal_test.mjs && node --experimental-strip-types walker_web_test.ts && node --test walker_watches_test.mjs",
+    "test:assistant": "node walker_runtime_test.mjs && node personal_test.mjs && node turn_history_test.mjs && node --experimental-strip-types walker_web_test.ts && node --test walker_watches_test.mjs",
     "tail": "wrangler tail",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "test:walker-runtime": "node walker_runtime_test.mjs",
