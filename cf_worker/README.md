@@ -73,6 +73,16 @@ how much of the budget is used once the month passes 75%; and a refused accept n
 or the credit balance. Apply `migrations/2026-11-18-spend.sql` remotely before deploying; it
 carries in the $58.45 the Platform showed for November before the ledger existed.
 
+Ask “What has this call cost so far?” or “How much of that was Astra?”
+`current_call_cost` scopes the query to the attached Call SID. It sums recorded
+Astra charges including prewarm, estimates GPT-Live from attached time with a
+floor of reported usage per leg, and adds a Twilio estimate. Assumptions:
+[US local inbound](https://www.twilio.com/en-us/voice/pricing/us) $0.0085 per
+minute plus $0.004 per SIP minute, [rounded up per leg](https://help.twilio.com/articles/223132307).
+No taxes, number rental, web services, Sandbox or Agent charges. The snapshot
+precedes the spoken answer. Keep this separate from the operator's spend ledger.
+Run `node --experimental-strip-types spend_test.ts` for the SQL and billing tests.
+
 `DOGWALK_IDENTITY_SECRET` signs SIP context. Rotation invalidates in-flight
 context. Provider labels use the random User identity stored in D1.
 
@@ -330,6 +340,8 @@ Runtime failure can follow successful effects; inspect before repeating.
   entries. The Notebook survives Compaction and Sandbox replacement.
 - Web: up to 16 requests per live connection. Search, open a result, then use
   `web.current()` to read, find, or list links. The page cache ends on disconnect.
+  Use `redirect: "manual"` and reject non-2xx replies. Workers rejects `"error"`
+  before sending any request. Regression coverage runs in workerd.
 - Watches: `watches.after` and `watches.activity` are one-shot. Activity uses
   a literal substring. Fixed cues are gated on quiet; normal delivery wakes
   the Orchestrator. Watches end with the live connection.
@@ -337,6 +349,28 @@ Runtime failure can follow successful effects; inspect before repeating.
   User storage and `~/uploads/personal/` without passing bytes through the model.
   Personal storage is capped at 256 MiB or 500 files. Imports are capped at 8 MiB.
   Text operations use new files and an 8 KiB limit.
+
+## Discussing media by telephone
+
+Ask for the image a session just rendered, then ask about a detail. The
+Orchestrator calls `inspect_media` with the reported Workspace path, or a
+personal path from `files.list()`. No paired browser is needed. One attachment
+is current. Only the receipt is in durable history. `CallMedia.project()` adds
+the actual evidence for live inference and reconnection. The Memory and
+greeting writers only have the conversation. After a disconnect, replacement
+or context cut past the receipt, reopen the file to examine it again.
+
+- PNG, JPEG, WebP, static GIF, PDF, WAV, MP3, M4A and OGG: 4 MiB per file.
+  PDF uses HTTPS because WebSocket rejected `input_file` in a live probe.
+  Personal recordings supply up to 30 seconds from `start_seconds` locally.
+- Workspace MP4, MOV, M4V and WebM: Astra gets a client video reference.
+  With the native `video_read` tool it requests metadata, timestamped frames
+  or audio. `src/video_read.ts` runs FFmpeg in the Sandbox. Per read: 60 s,
+  64 frames, 32 megapixels, 2 MiB JSON. Per attachment: 12 calls and 8 million
+  serialized characters of results. Shorter or lower-resolution excerpts may
+  be needed. This is sampled evidence. No Files API upload.
+- `node video_read_test.mjs` needs local FFmpeg and ffprobe. The voice race
+  tests cover replay and exclusion of raw bytes from stored history.
 
 ## Voice Sessions
 
@@ -452,6 +486,9 @@ If prewarm is still running, the first step can go directly over HTTPS.
 On a broken stream, retry the model with complete local input over HTTPS,
 then open a fresh socket next step. Only completed responses dispatch tools.
 Check `transport`, `continued`, `sent_items` and `fallback` on `orchestrator.model`.
+`reconnect` records a closed socket observed before sending; `socket` on
+fallback describes an interrupted request. Both include available close code,
+stage, state and milliseconds since the previous response.
 An interrupted generation can incur unreported provider charges. The Opening,
 Memory writer and other providers continue to use independent HTTPS requests.
 

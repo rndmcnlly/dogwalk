@@ -129,6 +129,20 @@ Its retained conversation is **append-only** between Compactions and backstop cu
 
 **Not:** An Agent, the Session Manager, or a store of record.
 
+### Media inspection
+
+**Context:** Voice Interaction
+
+When a User asks to see or hear what is in a file, the Session Orchestrator can examine it directly and discuss it over the telephone. The User can interrupt, ask about a detail or change focus. This requires neither a Display nor a new Agent assignment. Playing audio to the User and examining audio for the User are separate operations.
+
+One file is in focus at a time. A Workspace video stays in the Sandbox; the Orchestrator can request frames and sound from selected intervals. Its observations apply to those samples. The live attachment ends on replacement, disconnection or removal of its receipt from context. Conversation history keeps the request and what was said about it. A later conversation can reopen the source if it still exists.
+
+### Call cost
+
+**Context:** Voice Interaction
+
+The cost so far is an estimate for this Voice Call, covering the Session Orchestrator, Voice Frontend and telephone connections. It excludes work requested through the call, including Agents, the Sandbox and web services. The User can ask at any time. An estimate taken mid-call cannot include the rest of the call or later bookkeeping.
+
 ### Code Mode
 
 **Context:** Voice Interaction

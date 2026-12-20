@@ -1,5 +1,7 @@
 // node --experimental-strip-types walker_web_test.ts
 import assert from "node:assert/strict";
+import { build } from "esbuild";
+import { Miniflare } from "miniflare";
 import { Host, Runtime } from "psychoscript";
 import { WalkerWeb, WEB_PRELUDE } from "./src/walker_web.ts";
 
@@ -30,7 +32,7 @@ const realFetch = globalThis.fetch;
 try {
   globalThis.fetch = async (url, options) => {
     assert.equal(options?.method, "POST");
-    assert.equal(options.redirect, "error");
+    assert.equal(options.redirect, "manual");
     assert.equal(new Headers(options.headers).get("Authorization"), `Bearer ${key}`);
     assert.ok(options.signal);
     const body = JSON.parse(String(options.body));
@@ -81,12 +83,18 @@ try {
   assert.equal(await invoke("current"), null);
   await assert.rejects(invoke("read", 0), /Unknown web page/);
 
-  globalThis.fetch = async () => new Response(key, { status: 401 });
-  await assert.rejects(invoke("search", "q"), { message: "Tavily search failed" });
+  for (const status of [401, 429, 503]) {
+    globalThis.fetch = async () => new Response(key, { status, statusText: key });
+    await assert.rejects(invoke("search", "q"), { message: `Tavily search failed: HTTP ${status}` });
+  }
+  globalThis.fetch = async () => new Response(key);
+  await assert.rejects(invoke("search", "q"), { message: "Tavily search failed: invalid JSON" });
+  globalThis.fetch = async () => Response.json({ detail: key });
+  await assert.rejects(invoke("search", "q"), { message: "Tavily search failed: invalid results" });
   globalThis.fetch = async () => { throw Error(key); };
-  await assert.rejects(invoke("open", first), { message: "Tavily extract failed" });
+  await assert.rejects(invoke("open", first), { message: "Tavily extract failed: network error" });
   globalThis.fetch = async () => Response.json({ results: [{ raw_content: "x".repeat(1_048_576) }] });
-  await assert.rejects(invoke("open", first), /extract failed/);
+  await assert.rejects(invoke("open", first), { message: "Tavily extract failed: response too large" });
   for (const hangup of [false, true]) {
     const turn = new AbortController();
     let requestSignal: AbortSignal | undefined;
@@ -101,7 +109,44 @@ try {
     await assert.rejects(pending, /cancelled/);
     assert.equal(await invoke("current"), null);
   }
-  console.log("Walker web tests passed");
 } finally {
   globalThis.fetch = realFetch;
 }
+
+// Exercise workerd's actual fetch options and redirect handling. Intercept all
+// outbound traffic, including any accidental replay of the authenticated POST.
+const worker = await build({
+  bundle: true, write: false, format: "esm",
+  stdin: { resolveDir: import.meta.dirname, contents: `
+    import { WalkerWeb } from "./src/walker_web.ts";
+    export default { async fetch(request) {
+      const search = new URL(request.url).pathname === "/search";
+      try {
+        return Response.json(await new WalkerWeb().invoke(
+          search ? "web.search" : "web.open", [search ? "fees" : "${first}"],
+          "${key}", new AbortController().signal));
+      } catch (error) { return Response.json(error.message); }
+    } };
+  ` },
+});
+const outbound: string[] = [];
+const mf = new Miniflare({
+  modules: true, compatibilityDate: "2026-07-20", script: worker.outputFiles[0].text,
+  outboundService: async request => {
+    outbound.push(request.url);
+    if (request.url === "https://api.tavily.com/extract") {
+      return new Response(key, { status: 307, headers: { Location: `https://other.invalid/${key}` } });
+    }
+    return Response.json({ results: [{ url: first, title: "One", content: "Fees" }] });
+  },
+});
+try {
+  assert.deepEqual(await (await mf.dispatchFetch("https://test.invalid/search")).json(),
+    [{ url: first, title: "One", snippet: "Fees" }]);
+  assert.equal(await (await mf.dispatchFetch("https://test.invalid/open")).json(),
+    "Tavily extract failed: HTTP 307 redirect refused");
+  assert.deepEqual(outbound, ["https://api.tavily.com/search", "https://api.tavily.com/extract"]);
+} finally {
+  await mf.dispose();
+}
+console.log("Walker web tests passed");

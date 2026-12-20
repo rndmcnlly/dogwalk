@@ -15,11 +15,24 @@ export class ResponsesSocket {
   private cursor?: { id: string; prefix: unknown[]; activityChars: number };
   private abort?: () => void;
   busy = false;
+  private lastResponseAt?: number;
+  private closeCode?: number;
+  private stage = "connect";
+
+  diagnostics() {
+    return { stage: this.stage, close_code: this.closeCode, ready_state: this.socket?.readyState,
+      idle_ms: this.lastResponseAt === undefined ? undefined : Date.now() - this.lastResponseAt };
+  }
+
+  get disconnected() {
+    return this.closed || (!!this.socket && this.socket.readyState !== WebSocket.OPEN);
+  }
 
   constructor(private url: string, private key: string) {}
 
   close(): void {
     this.closed = true;
+    this.cursor = undefined;
     this.abort?.();
     try { this.socket?.close(1000, "finished"); } catch { /* already closed */ }
   }
@@ -52,9 +65,13 @@ export class ResponsesSocket {
         }
         this.socket = res.webSocket;
         this.socket.accept();
+        this.socket.addEventListener("close", event => { this.closeCode = event.code; });
       }
       if (this.closed || signal.aborted) throw new Error("Responses stream expired");
+      this.stage = "send";
       const result = await this.exchange(this.socket, frame, signal);
+      this.lastResponseAt = Date.now();
+      this.stage = "idle";
       if (!result.id || !Array.isArray(result.output) || (warm && result.output.length))
         throw new Error("Invalid Responses completion");
       this.cursor = { id: result.id, prefix: prefix.concat(result.output),
@@ -84,6 +101,7 @@ export class ResponsesSocket {
         if (typeof event.data !== "string") return fail();
         try {
           const data = JSON.parse(event.data);
+          this.stage = "receiving";
           if (data.type === "response.completed") finish(data.response);
           else if (["error", "response.failed", "response.incomplete", "response.cancelled"].includes(data.type)) {
             const code = data.error?.code ?? data.response?.error?.code;
@@ -98,7 +116,7 @@ export class ResponsesSocket {
       ws.addEventListener("error", fail);
       ws.addEventListener("close", fail);
       signal.addEventListener("abort", fail, { once: true });
-      try { ws.send(frame); } catch { fail(); }
+      try { this.stage = "awaiting_response"; ws.send(frame); } catch { fail(); }
     });
   }
 }

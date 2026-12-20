@@ -1,6 +1,9 @@
 // Spend ledger pricing and the Opening's budget clause: node --experimental-strip-types cf_worker/spend_test.ts
 import assert from "node:assert/strict";
-import { budgetClause, liveCost, monthStart, responseUsage, tokenCost } from "./src/spend.ts";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { budgetClause, currentCallCost, liveCost, monthStart, responseUsage, tokenCost } from "./src/spend.ts";
+import type { Env } from "./src/types.ts";
 
 // The prompt-caching guide's own example, at gpt-6.1-sol's prices: 1,000 ordinary, 4,000 cached,
 // 3,000 written for 30 minutes and 4,000 for 12 hours, plus 500 output.
@@ -40,4 +43,53 @@ assert.match(budgetClause({ budget_usd: 80, month_usd: 80.2 })!, /used its 80 do
 assert.equal(budgetClause({ budget_usd: null, month_usd: 500 }), null);
 
 assert.equal(monthStart(new Date(Date.UTC(2026, 10, 13, 18))), Date.UTC(2026, 10, 1) / 1000);
+
+// Exercise the actual D1 query with SQLite and the Worker's schema.
+const db = new DatabaseSync(":memory:");
+db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+const env = { DB: { prepare: (sql: string) => ({ bind: (sid: string) => ({
+  all: () => ({ results: db.prepare(sql).all({ "?1": sid }) }),
+}) }) } } as unknown as Env;
+db.exec(`INSERT INTO voice_calls (call_sid, phone_number, status, started_at, last_activity_at)
+         VALUES ('root', 'caller', 'in-progress', 100, 100)`);
+const activity = db.prepare(`INSERT INTO call_activity (call_sid, ts, source, direction, event, detail)
+  VALUES ('root', ?, 'voice', 'internal', ?, json_object('live_session_id', ?))`);
+const spend = db.prepare("INSERT INTO spend (call_sid, ts, component, usd, detail) VALUES (?, 110, ?, ?, ?)");
+const clock = Date.now;
+try {
+  Date.now = () => 101_000;
+  assert.equal((await currentCallCost(env, "root")).gpt_live_usd, 0.0008);
+  activity.run(101, "voice.live.attached", "first");
+  assert.deepEqual(await currentCallCost(env, "root"), {
+    elapsed_seconds: 1, astra_usd: 0, gpt_live_usd: 0, twilio_usd: 0.0125, total_usd: 0.0125,
+  });
+  for (const purpose of ["prewarm", "greeting", "step", "memory"]) {
+    spend.run("root", "orchestrator", 0.01, JSON.stringify({ model: "gpt-6.3-astra", purpose }));
+  }
+  spend.run("other", "orchestrator", 10, '{"model":"gpt-6.3-astra"}');
+  spend.run("root", "orchestrator", 10, '{"model":"gpt-6.1-terra"}');
+  spend.run("root", "sandbox_agents", 10, null);
+  spend.run("root", "baseline", 10, null);
+  for (const seconds of [10, 20]) spend.run("root", "voice_frontend", liveCost(seconds), '{"live_session_id":"first"}');
+  Date.now = () => 161_000; // 61 seconds inbound, exactly one minute on SIP.
+  assert.deepEqual(await currentCallCost(env, "root"), {
+    elapsed_seconds: 61, astra_usd: 0.04, gpt_live_usd: 0.05, twilio_usd: 0.021, total_usd: 0.111,
+  });
+  Date.now = () => 162_000;
+  assert.equal((await currentCallCost(env, "root")).twilio_usd, 0.025);
+  activity.run(162, "voice.live.detached", "first");
+  activity.run(180, "voice.live.attached", "second");
+  Date.now = () => 190_000; // 71 Live seconds, three SIP minutes, two inbound minutes.
+  assert.deepEqual(await currentCallCost(env, "root"), {
+    elapsed_seconds: 90, astra_usd: 0.04, gpt_live_usd: 0.0592, twilio_usd: 0.029, total_usd: 0.1282,
+  });
+  spend.run("root", "voice_frontend", liveCost(11), '{"live_session_id":"second"}');
+  assert.equal((await currentCallCost(env, "root")).gpt_live_usd, 0.06);
+  await assert.rejects(currentCallCost(env, "other"), /unavailable/);
+  db.exec("UPDATE voice_calls SET ended_at = 190");
+  await assert.rejects(currentCallCost(env, "root"), /unavailable/);
+} finally {
+  Date.now = clock;
+  db.close();
+}
 console.log("spend_test ok");

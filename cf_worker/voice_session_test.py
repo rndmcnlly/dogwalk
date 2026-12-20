@@ -1726,11 +1726,10 @@ async def run_protocol(identity: str) -> None:
         await mocks.send_live({**delegation("del-4", 10050), "event_id": "evt-del-4"})
         await mocks.send_live({**delegation("del-4", 10050), "event_id": "evt-del-4-again"})
         await wait_for(lambda: any(path == "/live/sessions/live-test/hangup" for path, _ in DaytonaMock.openai_requests), 8)
-        await wait_for(outputs_back("h4-end"))
+        assert not outputs_back("h4-end")(), "end_call should not buy another model step"
         dozer_id = agent.session_for("/home/daytona/honeydozer")
         assert OrchestratorMock.tool_output("h4-dozer")["turn_state"] == "in_progress"
         assert agent.active == {dozer_id}, agent.active
-        assert OrchestratorMock.tool_output("h4-end")["status"] == "ending call"
         assert not any(m.get("type") == "session.commentary.append" and m.get("delegation_id") == "del-4"
                        for m in mocks.seen), "end_call spoke a farewell of its own"
         assert not OrchestratorMock.memory_gate.is_set(), "the hangup waited for the Memory writer"
@@ -1741,6 +1740,8 @@ async def run_protocol(identity: str) -> None:
         await mocks.live.close()
         await wait_for(lambda: OrchestratorMock.greeting_requests, 10)
         greeting_request = OrchestratorMock.greeting_requests[-1]
+        assert tool_result(greeting_request["input"], "h4-end")["status"] == "ending call"
+        assert not outputs_back("h4-end")(), "hangup continued the Orchestrator loop"
         assert greeting_request["tools"] and greeting_request["model"] == "gpt-6.3-astra"
         # The greeting and the Memory writer share the steps' prefix, so the cache serves them.
         step = next(payload for _, payload in reversed(OrchestratorMock.requests) if payload.get("tool_choice") != "none")
@@ -2650,7 +2651,7 @@ async def run_protocol(identity: str) -> None:
             for item in payload["input"]
             if item.get("type") == "function_call_output"
         }
-        assert fed_back == set(STEP_IDS)
+        assert fed_back | {"h4-end"} == set(STEP_IDS)
 
 
 

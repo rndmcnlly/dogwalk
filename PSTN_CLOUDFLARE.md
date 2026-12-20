@@ -61,7 +61,13 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
   serves Paired Browsers (whiteboard-only, several named Displays) over hibernatable WebSockets.
 - Runs the Session Orchestrator: answers each GPT-Live client delegation from
   the call transcript, with neutral Managed Session and Prompt Turn tools, and
-  persists its context across calls.
+  persists its context across calls. It prewarms shared instructions and tools
+  during admission, then uses a Responses WebSocket with local replay and
+  `store: false`. A call can include an estimate of Astra, GPT-Live and Twilio
+  charges. Live media attachments are separate from persisted context.
+- Sends requested images, documents and audio to Astra for direct discussion.
+  For Workspace video it answers Astra's client-side video reads using FFmpeg
+  in that Sandbox. The User needs only the telephone.
 - Multiplexes multiple ACP Sessions over one Agent Connection.
 - Persists Alias and Managed Session projections across Voice Calls.
 - Preserves Permission Request choices exactly as supplied by the ACP Agent.

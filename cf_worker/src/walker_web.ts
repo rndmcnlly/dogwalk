@@ -147,11 +147,16 @@ function navigate(page: ReturnType<typeof extract>, op: string, args: unknown[])
   return text.slice(start, Math.min(end, start + count));
 }
 
+// Only locally chosen categories and numeric HTTP statuses may reach the guest.
+class TavilyFailure extends Error {}
+
 async function readResults(response: Response): Promise<Row[]> {
-  if (!response.ok || !response.body) {
-    await response.body?.cancel();
-    throw new Error();
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    const redirect = response.status >= 300 && response.status < 400;
+    throw new TavilyFailure(`HTTP ${response.status}${redirect ? " redirect refused" : ""}`);
   }
+  if (!response.body) throw new TavilyFailure("empty response");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let size = 0, json = "";
@@ -160,13 +165,18 @@ async function readResults(response: Response): Promise<Row[]> {
     if (done) break;
     size += value.byteLength;
     if (size > MAX_RESPONSE) {
-      await reader.cancel();
-      throw new Error();
+      await reader.cancel().catch(() => {});
+      throw new TavilyFailure("response too large");
     }
     json += decoder.decode(value, { stream: true });
   }
-  const results: unknown = JSON.parse(json + decoder.decode()).results;
-  if (!Array.isArray(results)) throw new Error();
+  let results: unknown;
+  try {
+    results = JSON.parse(json + decoder.decode())?.results;
+  } catch {
+    throw new TavilyFailure("invalid JSON");
+  }
+  if (!Array.isArray(results)) throw new TavilyFailure("invalid results");
   return results.slice(0, 5).filter(row => row && typeof row === "object");
 }
 
@@ -192,18 +202,20 @@ export class WalkerWeb {
     const combined = AbortSignal.any([signal, this.lifetime.signal, timeout]);
     try {
       const response = await fetch(`https://api.tavily.com/${endpoint}`, {
-        method: "POST", redirect: "error", signal: combined,
+        // Workers supports manual and follow. Never forward the key or body.
+        method: "POST", redirect: "manual", signal: combined,
         headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       const results = await readResults(response);
       combined.throwIfAborted();
       return results;
-    } catch {
+    } catch (error) {
       // Never pass upstream bodies, headers or transport errors to the guest.
       if (timeout.aborted) throw new Error("Tavily timed out");
       if (combined.aborted) throw new Error("Web request cancelled");
-      throw new Error(`Tavily ${endpoint} failed`);
+      const reason = error instanceof TavilyFailure ? error.message : "network error";
+      throw new Error(`Tavily ${endpoint} failed: ${reason}`);
     }
   }
 

@@ -84,6 +84,98 @@ test("prewarm, incremental Handoff, lost stream after a tool, HTTP replay and ne
   assert(frames.every(frame=>frame.store===false));
 });
 
+test("pending caller speech withholds admission quietly; an older say cannot interrupt the next Handoff", async () => {
+  const {voice}=fixture();
+  let steps=0;
+  Object.assign(voice,{orchestratorWake:true,orchestratorQueue:["agent_connected"],orchestratorContext:[],
+    heard:[{role:"caller",taken:false}],state:{storage:{async put(){}}},trimOrchestratorContext:async()=>{},
+    orchestratorModel:async()=>++steps===1?[{type:"function_call",name:"begin_prompt_turn",arguments:"{}"}]:[],
+    frontendAppend(){throw Error("stale speech sent")}});
+  await voice.runOrchestrator();
+  assert.equal(steps,1);
+  assert.match(voice.orchestratorContext.at(-1).output,/superseded/);
+  const response=await voice.executeOrchestratorToolInner({name:"say",arguments:"{}"},0);
+  assert.match(response.error,/New caller input/);
+});
+
+test("successful hangup saves the receipt without running a second inference", async () => {
+  const {voice}=fixture();
+  let steps=0;
+  Object.assign(voice,{orchestratorWake:true,orchestratorQueue:["hang up"],orchestratorContext:[],
+    state:{storage:{async put(){}}},trimOrchestratorContext:async()=>{},setCallHandoff:async()=>{},hangupLive:async()=>{},
+    orchestratorModel:async()=>++steps===1?[{type:"function_call",name:"end_call",arguments:"{}"}]:[]});
+  await voice.runOrchestrator();
+  assert.equal(steps,1);
+  assert.match(voice.orchestratorContext.at(-1).output,/ending call/);
+});
+
+test("media survives follow-ups and reconstruction without entering durable history", async t => {
+  const {voice}=fixture();
+  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=","base64");
+  const saved=[], requests=[];
+  Object.assign(voice,{env:{},sessions:new Map(),orchestratorWake:true,orchestratorQueue:["describe the picture"],orchestratorContext:[],
+    state:{storage:{async put(k,value){saved.push(JSON.stringify(value))}}},trimOrchestratorContext:async()=>{},
+    personalFiles:()=>({get:()=>({bytes:png.length,seconds:null}),stream:()=>new Response(png).body}),
+    recordSpend:async()=>{},requireSandbox(){throw Error("unexpected Sandbox activation")}});
+  t.mock.method(globalThis,"fetch",async (_,init)=>{
+    requests.push(JSON.parse(init.body));
+    const output=requests.length===1?[{type:"function_call",name:"inspect_media",call_id:"img",
+      arguments:JSON.stringify({path:"personal/a/sample.png",start_seconds:null})}]:[];
+    return Response.json({id:"r",output});
+  });
+  await voice.runOrchestrator();
+  voice.orchestratorQueue.push("What about the left side?");
+  voice.orchestratorWake=true;
+  await voice.runOrchestrator();
+  assert.equal(requests.length,3);
+  for(const req of requests.slice(1)) {
+    assert.equal(req.store,false);
+    assert.equal(JSON.stringify(req.input).split("data:image/png;base64,").length,2);
+  }
+  assert(!saved.join("").includes("base64"));
+  assert(!JSON.stringify(voice.orchestratorRequestBody(voice.orchestratorContext,{tool_choice:"none"})).includes("base64"));
+  voice.orchestratorContext=[{role:"user",content:"after compaction"}];
+  await voice.orchestratorModel();
+  assert(!JSON.stringify(requests.at(-1)).includes("base64"));
+  assert.equal(voice.media,undefined);
+});
+
+test("video reads are scoped to one Workspace reference and replayed only in live input", async t => {
+  const {voice}=fixture();
+  const requests=[],saved=[];
+  let decoded=0;
+  Object.assign(voice,{env:{},sessions:new Map(),orchestratorWake:true,orchestratorQueue:["describe clip.mp4"],
+    orchestratorContext:[],sandboxId:"mine",requireSandbox:async()=>{},mentionsKnownPhone:async()=>false,
+    workspaceFileInfo:async path=>({path:"/home/daytona/"+path,size:900}),realWorkspacePath:async path=>path,
+    toolbox:async()=>({toolbox:"box",headers:{}}),recordSpend:async()=>{},trimOrchestratorContext:async()=>{},
+    state:{storage:{async put(k,value){saved.push(JSON.stringify(value))}}}});
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    if(url.startsWith("box/")){
+      decoded++;
+      const result={frames:[{timestamp_seconds:0,image_url:"data:image/jpeg;base64,QUJD"}]};
+      return Response.json({state:"terminal",exitCode:0,logs:{frames:[{data:JSON.stringify(result)}]}});
+    }
+    const request=JSON.parse(init.body);
+    requests.push(request);
+    const output=[];
+    if(requests.length===1)output.push({type:"function_call",name:"inspect_media",call_id:"movie",arguments:'{"path":"clip.mp4"}'});
+    if(requests.length===2){
+      const part=request.input.at(-1).content[1];
+      assert.equal(part.type,"input_video_reference");
+      for(const id of ["other",part.video_id])output.push({type:"video_read_call",video_id:id,call_id:id,execution:"client",
+        frames:{fps:2},start_seconds:0,end_seconds:1,modalities:["frames"]});
+    }
+    return Response.json({id:"r",output});
+  });
+  await voice.runOrchestrator();
+  assert.equal(decoded,1);
+  assert.equal(requests.length,3);
+  assert.equal(requests[2].tools.at(-1).type,"video_read");
+  assert.match(requests[2].input.at(-2).output,/unavailable/);
+  assert.equal(requests[2].input.at(-1).output.frames[0].image_url,"data:image/jpeg;base64,QUJD");
+  assert.doesNotMatch(saved.join(""),/base64|video_read_call/);
+});
+
 test("a long gap follows its next word across cuts and splits same-speaker speech once", () => {
   const {voice} = fixture();
   Object.assign(voice,{transcript:[],scheduleTranscriptSave() {}});

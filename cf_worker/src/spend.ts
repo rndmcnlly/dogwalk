@@ -132,6 +132,68 @@ export async function callSpend(env: Env, callSid: string): Promise<Record<strin
 
 const round = (usd: number): number => Math.round(usd * 10_000) / 10_000;
 
+// US Programmable Voice pay-as-you-go, checked 2026-12-19. Assume a local inbound
+// number (voice_calls.phone_number is the caller). index.ts uses <Dial><Sip> to
+// OpenAI, with secure media included. No number rental, taxes or other services.
+// https://www.twilio.com/en-us/voice/pricing/us
+// https://help.twilio.com/articles/223132307 (round each connected leg up separately)
+const PSTN_USD_PER_MINUTE = 0.0085;
+const SIP_USD_PER_MINUTE = 0.004;
+const billedMinutes = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
+
+// Read-only snapshot for the active caller. The webhook and Live attach/detach
+// times approximate answer and hangup, so minute boundaries can differ from
+// Twilio's invoice. Recovery keeps the PSTN leg but dials a fresh SIP leg.
+export async function currentCallCost(env: Env, callSid: string) {
+  const rows = await env.DB.prepare(`
+    WITH sessions AS (
+      SELECT json_extract(detail, '$.live_session_id') AS session_id,
+             MIN(CASE WHEN event = 'voice.live.attached' THEN ts END) AS attached,
+             MAX(CASE WHEN event = 'voice.live.detached' THEN ts END) AS detached,
+             0 AS usd
+      FROM call_activity WHERE call_sid = ?1 AND event IN ('voice.live.attached', 'voice.live.detached')
+      GROUP BY session_id
+      UNION ALL
+      SELECT json_extract(detail, '$.live_session_id'), NULL, NULL, usd
+      FROM spend WHERE call_sid = ?1 AND component = 'voice_frontend'
+    )
+    SELECT started_at, MIN(attached) AS attached, MAX(detached) AS detached,
+           COALESCE(SUM(usd), 0) AS recorded_live,
+           (SELECT COALESCE(SUM(usd), 0) FROM spend WHERE call_sid = ?1
+             AND component = 'orchestrator' AND json_extract(detail, '$.model') = 'gpt-6.3-astra') AS astra
+    FROM voice_calls LEFT JOIN sessions ON 1
+    WHERE call_sid = ?1 AND ended_at IS NULL
+    GROUP BY started_at, session_id ORDER BY attached DESC
+  `).bind(callSid).all<{
+    started_at: number; attached: number | null; detached: number | null; recorded_live: number; astra: number;
+  }>();
+  const call = rows.results[0];
+  if (!call) throw new Error("Active call cost unavailable");
+  const now = Math.floor(Date.now() / 1000);
+  const elapsed = Math.max(0, now - call.started_at);
+  let twilio = billedMinutes(elapsed) * PSTN_USD_PER_MINUTE;
+  // If the best-effort attach event was lost, the active call itself is our
+  // only clock for a single session. This can include a little setup time.
+  const fallback = rows.results.length === 1 && call.attached === null && call.detached === null;
+  let live = 0;
+  let end = now;
+  for (const session of rows.results) {
+    // billLiveSeconds records deltas for this same interval. Use them as a
+    // floor, never add them to wall time. Bound a lost detach by the next attach.
+    const start = fallback ? call.started_at : session.attached;
+    const seconds = start === null ? Math.round(session.recorded_live / LIVE_USD_PER_SECOND)
+      : Math.min(end, session.detached ?? now) - start;
+    const usd = Math.max(session.recorded_live, liveCost(seconds));
+    live += usd;
+    if (start !== null) end = start;
+    if (start !== null || usd > 0) twilio += billedMinutes(seconds) * SIP_USD_PER_MINUTE;
+  }
+  return {
+    elapsed_seconds: elapsed, astra_usd: round(call.astra), gpt_live_usd: round(live),
+    twilio_usd: round(twilio), total_usd: round(call.astra + live + twilio),
+  };
+}
+
 // Spoken at the Opening once the month's estimate nears the budget, or null.
 export function budgetClause(summary: Pick<SpendSummary, "budget_usd" | "month_usd">): string | null {
   const { budget_usd: budget, month_usd: spent } = summary;
