@@ -4735,7 +4735,11 @@ export class VoiceSession {
     try {
       await this.awaitLull();
       // The beep is the voicemail convention: speak after it.
-      await this.playFixture(RECORDING_BEEP, "recording_started");
+      if (this.fixture || this.menu) throw Error("Audio is busy. Recording did not start. Try again after playback.");
+      if (this.liveSessionId !== live || !this.liveAttached || this.cleaningUpVoice || this.revoked)
+        throw Error("Call ended before recording");
+      if (!await this.playFixture(RECORDING_BEEP, "recording_started"))
+        throw Error("The start beep could not be confirmed. Recording did not start. Ask the caller to retry.");
       if (!this.liveAttached || this.liveSessionId !== live || this.cleaningUpVoice || this.revoked)
         throw Error("Call ended before recording");
     } finally {
