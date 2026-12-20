@@ -13,15 +13,44 @@ test("production Responses defaults use Astra low and its supported default reas
   const start = source.indexOf("  private orchestratorRequestBody(");
   const method = source.slice(start, source.indexOf("\n  }", start) + 4);
   const code = stripTypeScriptTypes(`${endpoint}\nnew class {
-    env = {}; pinnedMemory() { return []; }
+    env = {}; pinnedMemory() { return [{role:"developer",content:"memory"}]; }
     ${method}
-  }().orchestratorRequestBody([])`);
-  const body = vm.runInNewContext(code, { URL, ORCHESTRATOR_INSTRUCTIONS:"test", ORCHESTRATOR_TOOLS:[], isOpenAiHost: () => true });
+  }()`);
+  const worker = vm.runInNewContext(code, { URL, ORCHESTRATOR_INSTRUCTIONS:"test", ORCHESTRATOR_TOOLS:[], isOpenAiHost: () => true });
+  const history = [{role:"user", content:"first"}];
+  const body = worker.orchestratorRequestBody(history, {}, "activity 1");
   assert.equal(body.model, "gpt-6.3-astra");
   assert.equal(body.reasoning.effort, "low");
   assert(!("context" in body.reasoning));
   assert.equal(body.store, false);
   assert(body.include.includes("reasoning.encrypted_content"));
+  assert(!("instructions" in body));
+  assert.equal(body.input[0].role, "developer");
+  assert.equal(body.input[0].content, "test");
+  assert.equal(body.input[1].content, "memory");
+  assert.equal(body.input[2].content[0].prompt_cache_breakpoint.mode, "explicit");
+  assert.equal(body.input.at(-1).role, "user");
+  assert.equal(body.input.at(-1).content, "activity 1");
+  history.push({type:"function_call", call_id:"c"}, {type:"function_call_output", call_id:"c", output:"result"});
+  const next = worker.orchestratorRequestBody(history, {prompt_cache_options:{comparison_response_id:"prev"}}, "activity 2");
+  assert.deepEqual(next.input.slice(0,3), body.input.slice(0,3));
+  assert.equal(next.prompt_cache_options.mode, "explicit");
+  assert.equal(next.prompt_cache_options.comparison_response_id, "prev");
+  assert.equal(next.input.at(-2).output[0].prompt_cache_breakpoint.mode, "explicit");
+  assert.equal(next.input.at(-1).content, "activity 2");
+  assert.equal(history[0].content, "first");
+  assert.equal(history[2].output, "result");
+  const parallel = Array.from({length: 5}, (_, i) => ({type:"function_call", call_id:`p${i}`}));
+  const batch = worker.orchestratorRequestBody([...history, ...parallel,
+    ...parallel.map(({call_id}) => ({type:"function_call_output", call_id, output:"ok"}))], {}, "activity 3");
+  assert.deepEqual(batch.input.slice(0,5), next.input.slice(0,5));
+  assert.equal(batch.input.at(-3).output, "ok");
+  assert.equal(batch.input.at(-2).output[0].prompt_cache_breakpoint.mode, "explicit");
+  for (let i=0; i<6; i++) history.push({role:"user", content:`turn ${i}`});
+  const writer = worker.orchestratorRequestBody([...history,{role:"developer",content:"write"}], {tool_choice:"none"});
+  assert.equal(JSON.stringify(writer).match(/prompt_cache_breakpoint/g).length, 4);
+  assert.equal(writer.input.at(-1).content, "write");
+  assert.equal(writer.input.at(-2).content[0].text, "turn 5");
 });
 const methods = ["pairRequest", "resolvePairingClaim", "cleanupVoice", "endPairingTimers", "grantAccess", "workspacePath", "revokeNumber"].map((name) => {
   const start = source.search(new RegExp("  private (?:async )?" + name + "\\("));

@@ -3534,10 +3534,6 @@ export class VoiceSession {
     // documents the client ID for support correlation only: no provider is known to continue
     // our trace or return spans, so these are correlation keys, not distributed tracing.
     const openAi = isOpenAiHost(endpoint.host);
-    // Keep the latest caller input last. This observation expires with the request.
-    const input = this.orchestratorContext.slice();
-    if (this.sessions.size) input.splice((input.at(-1) as any)?.role === "user" ? -1 : input.length, 0,
-      { role: "user", content: this.activitySnapshot() });
     const response = await fetch(`${endpoint.base}/responses`, {
       method: "POST",
       headers: {
@@ -3547,8 +3543,9 @@ export class VoiceSession {
         ...(context ? { traceparent: formatTraceparent(context) } : {}),
       },
       // Each step asks OpenAI to explain a cache miss against the previous one, at no cost (#58).
-      body: JSON.stringify(this.orchestratorRequestBody(input,
-        openAi && this.lastResponseId ? { prompt_cache_options: { comparison_response_id: this.lastResponseId } } : {})),
+      body: JSON.stringify(this.orchestratorRequestBody(this.orchestratorContext,
+        openAi && this.lastResponseId ? { prompt_cache_options: { comparison_response_id: this.lastResponseId } } : {},
+        this.sessions.size ? this.activitySnapshot() : undefined)),
       signal: AbortSignal.timeout(60_000),
     });
     const providerRequestId = correlationId(response.headers.get("x-request-id"));
@@ -3582,24 +3579,42 @@ export class VoiceSession {
     return body.output ?? [];
   }
 
-  // Every Orchestrator-model request (a step, the Memory writer, the next call's greeting) shares
-  // this shape, so the provider's prompt cache serves one prefix to all of them: instructions,
-  // tools, settings, the pinned Memory, then the context. A caller adds only what follows the
-  // context, and options that do not change the rendered prefix (tool_choice "none" keeps the
-  // tools declared, as the context holds tool calls). Replay encrypted items and
-  // leave reasoning.context at the provider default for the selected model.
-  private orchestratorRequestBody(input: unknown[], options: Record<string, unknown> = {}): Record<string, unknown> {
+  // Astra renders top-level instructions AFTER input. Keep static guidance first instead.
+  // Activity expires each step and includes caller-chosen aliases: keep it at user priority.
+  private orchestratorRequestBody(history: unknown[], options: { tool_choice?: string;
+    prompt_cache_options?: { comparison_response_id: string } } = {}, activity?: string): Record<string, unknown> {
     const endpoint = orchestratorEndpoint(this.env);
+    const astra = isOpenAiHost(endpoint.host) && endpoint.model.startsWith("gpt-6.3-astra");
+    const input = [...this.pinnedMemory(), ...history];
+    if (astra) {
+      input.unshift({ role: "developer", content: ORCHESTRATOR_INSTRUCTIONS });
+      // Explicit mode only looks up marked boundaries. Keep earlier marks for reads as
+      // the conversation grows. Four writes per request; never mutate stored items.
+      let remaining = 4;
+      for (let i = input.length - 1; i >= 0 && remaining; i--) {
+        const item = input[i] as Record<string, unknown>;
+        // Parallel calls return together. Only the end of the batch was ever a step boundary.
+        if (item.type === "function_call_output" && (input[i + 1] as { type?: string } | undefined)?.type === "function_call_output") continue;
+        const key = item.type === "function_call_output" ? "output" : item.role === "user" ? "content" : null;
+        if (!key || typeof item[key] !== "string") continue;
+        input[i] = { ...item, [key]: [{ type: "input_text", text: item[key], prompt_cache_breakpoint: { mode: "explicit" } }] };
+        remaining--;
+      }
+      if (activity) input.push({ role: "user", content: activity });
+    } else if (activity) {
+      input.splice((input.at(-1) as any)?.role === "user" ? -1 : input.length, 0, { role: "user", content: activity });
+    }
     return {
       model: endpoint.model,
-      instructions: ORCHESTRATOR_INSTRUCTIONS,
-      input: [...this.pinnedMemory(), ...input],
+      ...(!astra ? { instructions: ORCHESTRATOR_INSTRUCTIONS } : {}),
+      input,
       tools: ORCHESTRATOR_TOOLS,
       parallel_tool_calls: true,
       reasoning: { effort: this.env.ORCHESTRATOR_REASONING_EFFORT ?? "low" },
       store: false,
       include: ["reasoning.encrypted_content"],
       ...options,
+      ...(astra ? { prompt_cache_options: { ...options.prompt_cache_options, mode: "explicit" } } : {}),
     };
   }
 

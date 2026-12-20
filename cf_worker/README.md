@@ -362,12 +362,39 @@ Run `node --test cf_worker/current_activity_test.mjs` from the repo root for
 the event replays. `run_fast_feedback` in `voice_session_test.py` counts
 Responses requests and gateway reads using local mocks.
 
+On OpenAI GPT-6.3 Astra, fixed instructions lead `input` as a developer
+message. [Top-level instructions](https://developers.openai.com/api/docs/guides/prompt-caching)
+would be billed fresh after the conversation. Explicit breakpoints on retained
+user messages and tool outputs let the next step reuse the conversation even
+as the request-only Current Activity changes. Check `orchestrator.model`:
+cached tokens should grow with history and writes should cover recent additions.
+An `unavailable` comparison alone says nothing about reuse.
+
+The two requests below show rendered order for a step ending in a Handoff.
+The second request retains the first Handoff and adds the result and next
+Handoff. The same rule applies to a step ending in tool results.
+
+```mermaid
+flowchart TB
+  subgraph old["Before: the implicit breakpoint includes a temporary observation"]
+    direction LR
+    A["Tools, Memory, history"] --> B["Activity 1"] --> C["Handoff 1<br/>implicit write"] --> D["Fixed instructions<br/>billed fresh"]
+    A --> E["Handoff 1<br/>Activity 1 gone"] --> F["Result, Activity 2,<br/>Handoff 2"] --> G["Fixed instructions<br/>billed fresh"]
+  end
+  subgraph fixed["After: only retained content is marked"]
+    direction LR
+    H["Tools, fixed instructions,<br/>Memory, history"] --> I["Handoff 1<br/>explicit write"]
+    I --> J["Activity 1<br/>expires"]
+    I --> K["Result, Handoff 2<br/>next explicit write"] --> L["Activity 2<br/>expires"]
+  end
+```
+
 `compact_context` (optional `focus`, at most 500 characters) returns at once: it
 appends a neutral commentary telling the caller the Voice Agent is tidying its
 notes, and once its step is answered it snapshots the context and starts the
 Memory writer, a separate Responses request (same instructions, tools with
-`tool_choice: "none"`, pinned Memory, and context, so the prompt cache serves
-it, ending in a `[write memory]` developer message; an over-long draft gets one
+`tool_choice: "none"`, pinned Memory, and context, ending in a
+`[write memory]` developer message; an over-long draft gets one
 `[condense memory]` request with only the draft). The writer runs off the
 Orchestrator's queue, so handoffs, harness events, and tools (`end_call` too)
 proceed meanwhile; call CAa3722805 waited 31.5 s to hang up behind a Memory
