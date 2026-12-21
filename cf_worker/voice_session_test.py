@@ -784,7 +784,7 @@ ORCHESTRATOR_SCRIPT = [
         const [previous] = history.calls()
         return [notebook.search("question")[0]?.revision, history.search("tiny verified").length,
                 previous && history.read(previous.ended).some(e => e.role === "caller"),
-                sessionStorage.keys(), localStorage.get("laps")]
+                sessionStorage.keys(), localStorage.get("laps"), sessionStorage.set("split", 42)]
     """)]),
     ('"key":"6"', lambda ctx: [call("record-note", "start_recording", max_seconds=10)]),
     ("[harness event] recording_saved:", lambda ctx: [
@@ -854,7 +854,10 @@ ORCHESTRATOR_SCRIPT = [
     ("[handoff del-pair-disconnect]", lambda ctx: [call("dc-pair", "pair_browser")]),
     ("[handoff del-pair-disconnect]", lambda ctx: [call("dc-say", "say", text=f"Pairing code {tool_result(ctx, 'dc-pair')['code']}", delegation_id="del-pair-disconnect")]),
     # The reconnected call cannot accept the claim the disconnect expired.
-    ("[handoff del-pair-late]", lambda ctx: [call("dl-accept", "accept_browser")]),
+    ("[handoff del-pair-late]", lambda ctx: [
+        call("recovered-split", "execute", source='return sessionStorage.get("split")'),
+        call("dl-accept", "accept_browser"),
+    ]),
 
     # Self-knowledge lists its reference files' headings; one section is read at a time.
     ("[handoff del-sk]", lambda ctx: [
@@ -905,7 +908,7 @@ STEP_IDS = [
     "x-cancel", "x-close", "x-inspect", "k7-say", "v1-read", "v2-set", "v2-list", "v3-read", "v4-remove", "k8-pair", "pu-say", "pu-early", "pu-pair", "pc-say", "pc-accept", "k4-state", "k5-board", "k5-checks", "cc-long", "cc-memory", "kA-evict-1", "kA-evict-2", "kA-evict-3", "kA-evict-4", "kA-evict-5",
     "wb-pair", "wb-say", "wb-accept", "wb-unnamed", "wb-ghost", "wb-slides", "wm-pair", "wm-say", "wm-accept", "we-rename", "we-preview", "we-say",
     "k9-access", "k9-state", "kB-revoke", "kB-state", "we-unpair", "we-state", "we-say2",
-    "k8-say", "pu-code-say", "rf-pair", "rf-say", "rf-refuse", "dc-pair", "dc-say", "dl-accept",
+    "k8-say", "pu-code-say", "rf-pair", "rf-say", "rf-refuse", "dc-pair", "dc-say", "recovered-split", "dl-accept",
     "sk-load", "sk-read", "sk-bad", "record-note", "replay-note", "recall",
 ]
 
@@ -1913,7 +1916,7 @@ async def run_protocol(identity: str) -> None:
         await wait_for(outputs_back("record-note"), 15)
         recall = OrchestratorMock.tool_output("recall")
         assert recall["ok"] and recall["value"][0] == 2 and recall["value"][1] >= 1 and recall["value"][2], recall
-        assert recall["value"][3:] == [[], [OrchestratorMock.tool_output("native")["value"][-1], 12]], recall
+        assert recall["value"][3:] == [[], [OrchestratorMock.tool_output("native")["value"][-1], 12], True], recall
         assert OrchestratorMock.tool_output("record-note")["ok"]
         pcm = base64.b64encode(b"\x10\x10\xf0\xef" * 12000).decode()
         for _ in range(6):
@@ -2542,6 +2545,7 @@ async def run_protocol(identity: str) -> None:
         await mocks.send_live(transcript("input", "Yes, pair that browser.", 2000, 2800))
         await mocks.send_live(delegation("del-pair-late", 2850))
         await wait_for(outputs_back("dl-accept"), 15)
+        assert OrchestratorMock.tool_output("recovered-split") == {"ok": True, "value": 42}
         late = OrchestratorMock.tool_output("dl-accept")
         assert late["ok"] is False and "no browser is waiting to pair" in late["error"], late
         assert (await asyncio.to_thread(pair_http, "GET", "/pair/claim/status", None, pending_ticket))[1] == {"state": "expired"}, "a reconnected call cannot approve the old claim"

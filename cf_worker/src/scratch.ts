@@ -21,8 +21,10 @@ export const SCRATCH_PRELUDE = `
 function __scratch(name) {
   function check(v, depth) {
     if (v === null || typeof v === "string" || typeof v === "boolean") return;
-    if (Number.isFinite(v) && !Object.is(v, -0)) return;
-    if (typeof v !== "object" || depth >= ${MAX_DEPTH}) throw Error("Expected shallow JSON data");
+    if (Number.isFinite(v)) return; // The JSON bridge normalizes -0 to 0.
+    if (typeof v === "number") throw Error("Storage needs finite numbers; check for NaN or Infinity");
+    if (typeof v !== "object") throw Error("Expected JSON data, received " + typeof v);
+    if (depth >= ${MAX_DEPTH}) throw Error("Storage accepts up to ${MAX_DEPTH} nested levels");
     const array = Array.isArray(v);
     const proto = Object.getPrototypeOf(v);
     if (!array && proto !== Object.prototype && proto !== null) throw Error("Expected plain JSON data");
@@ -53,8 +55,10 @@ export interface SessionScratch extends Store { callSid: string; expiresAt: numb
 
 function validate(value: unknown, depth = 0): void {
   if (value === null || typeof value === "boolean" || typeof value === "string") return;
-  if (typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0)) return;
-  if (typeof value !== "object" || depth >= MAX_DEPTH) throw Error(`Expected JSON up to ${MAX_DEPTH} levels`);
+  if (typeof value === "number" && Number.isFinite(value)) return;
+  if (typeof value === "number") throw Error("Storage needs finite numbers; check for NaN or Infinity");
+  if (typeof value !== "object") throw Error(`Expected JSON data, received ${typeof value}`);
+  if (depth >= MAX_DEPTH) throw Error(`Storage accepts up to ${MAX_DEPTH} nested levels`);
   const array = Array.isArray(value);
   const proto = Object.getPrototypeOf(value);
   if (!array && proto !== Object.prototype && proto !== null) throw Error("Expected a plain JSON object");

@@ -59,7 +59,7 @@ test("host enforces validation, quotas and revoked writes", async () => {
   for (const key of [" ", 1, null, "a".repeat(65)]) await assert.rejects(local("set", key, 1));
   const cycle: unknown[] = [];
   cycle.push(cycle);
-  for (const value of [cycle, new Date(), [undefined], { n: NaN }, -0, 1n, Array(2), "界".repeat(5500)])
+  for (const value of [cycle, new Date(), [undefined], { n: NaN }, 1n, Array(2), "界".repeat(5500)])
     await assert.rejects(local("set", "x", value));
   for (let i = 0; i < 32; i++) assert.equal(await local("set", String(i), i), true);
   await assert.rejects(local("set", "extra", true), /32 keys/);
@@ -91,8 +91,10 @@ test("prelude preserves missing vs null and rejects lossy values before dispatch
     return [localStorage.get("missing") === undefined, localStorage.get("x") === null,
       sessionStorage.get("x"), sessionStorage.keys(), sessionStorage.remove("x")];`);
   assert.deepEqual(result.ok && result.value, [true, true, { items: [1, "ok", false] }, ["x"], true], JSON.stringify(result));
+  const rounded = await run(`localStorage.set("rounded", Math.round(-0.2)); return localStorage.get("rounded");`);
+  assert.equal(rounded.ok && rounded.value, 0);
   const before = calls;
-  for (const expr of ["{a: undefined}", "[NaN]", "Infinity", "-0", "new Date()", "Array(2)", `JSON.parse('{"__proto__":1}')`])
+  for (const expr of ["{a: undefined}", "[NaN]", "Infinity", "new Date()", "Array(2)", `JSON.parse('{"__proto__":1}')`])
     assert.equal((await run(`return localStorage.set("x", ${expr});`)).ok, false, expr);
   assert.equal(calls, before);
 });
