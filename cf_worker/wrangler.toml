@@ -19,7 +19,12 @@ type = "Data"
 globs = ["**/*.pcm"]
 fallthrough = true
 
+[[r2_buckets]]
+binding = "PLAYTEST_AUDIO"
+bucket_name = "dogwalk-auditor-playtests"
+
 [vars]
+ROOT_CAPTURE_UNTIL = "2026-12-28T23:00:00Z"
 # Set after creating the path-scoped Cloudflare Access application.
 ACCESS_TEAM_DOMAIN = ""
 ACCESS_AUD = ""
@@ -28,6 +33,7 @@ OPENAI_LIVE_MODEL = "gpt-live-1.2"
 # Use the catalog default. To enable direct audio and video inspection:
 # ORCHESTRATOR_MODEL = "gpt-6.3-astra"
 ORCHESTRATOR_REASONING_EFFORT = "low"
+AUDITOR_MODEL = "gpt-6.3-astra"
 # Advisory threshold only. No software spending limit.
 DOGWALK_MONTHLY_BUDGET_USD = "80"
 PUBLIC_ORIGIN = "https://dogwalk.tools"

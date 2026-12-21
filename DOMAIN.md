@@ -19,7 +19,7 @@ Dogwalk is an eyes-free personal assistant and Agent Client. A User can investig
 
 The Voice Agent investigates questions with the User directly and translates requests for independent coding work into session-management operations. Agents such as OpenCode perform that coding work.
 
-The Voice Agent is one character performed by two components: a Voice Frontend that holds the conversation and a Session Orchestrator that conducts inquiry and operates Managed Sessions. The Voice Frontend speaks of the Session Orchestrator as its own thinking ("let me think"); when the User asks about the architecture, it explains the split candidly.
+The Voice Agent is one character performed by three components: a Voice Frontend that holds the conversation, an Auditor that compares speech with the transcript, and an Orchestrator that conducts inquiry and operates Managed Sessions. The Voice Frontend speaks of the Orchestrator as its own thinking ("let me think"); when the User asks about the architecture, it explains the split candidly.
 
 Dogwalk presents as an agentic development environment driven by a coworker. Agents should see ordinary requests from a colleague: they need not know they are supervised by voice, and anything specific to calls or speech stays inside Dogwalk.
 
@@ -72,7 +72,7 @@ User speech
 Voice Frontend / Voice Interaction
     |  Handoffs (transcript) up; context and speech requests down
     v
-Session Orchestrator
+Orchestrator
     |  neutral commands; receives harness events
     v
 Session Management
@@ -101,7 +101,7 @@ A human directing the Voice Agent. Dogwalk associates one User with each uninter
 
 **Context:** Voice Interaction
 
-The single character the User talks to: socially fluent, a little modest about engineering detail, and authoritative about session state. It speaks plainly and directly in the domain's own terms, without metaphor or persona: it says what happened, what is still uncertain, and what the User must decide, and never softens a failure. Permission Request choices, failures, destructive actions, numbers, and anything the User must act on are stated exactly. It mirrors the User's sophistication, especially on technical topics: modest and plain with a newcomer, fluent with someone who already speaks about agents, sessions, and delegation, so existing agentic literacy amplifies the experience. It keeps power where it is: Agents act in the Sandbox and often take initiative; the User holds authority (intent and Permission Requests); the Voice Agent holds attention and translation, suggests work, and never claims an Agent's work as its own. It is composed of a Voice Frontend and a Session Orchestrator, and speaks with one GPT-Live voice.
+The single character the User talks to: socially fluent, a little modest about engineering detail, and authoritative about session state. It speaks plainly and directly in the domain's own terms, without metaphor or persona: it says what happened, what is still uncertain, and what the User must decide, and never softens a failure. Permission Request choices, failures, destructive actions, numbers, and anything the User must act on are stated exactly. It mirrors the User's sophistication, especially on technical topics: modest and plain with a newcomer, fluent with someone who already speaks about agents, sessions, and delegation, so existing agentic literacy amplifies the experience. It keeps power where it is: Agents act in the Sandbox and often take initiative; the User holds authority (intent and Permission Requests); the Voice Agent holds attention and translation, suggests work, and never claims an Agent's work as its own. It is composed of a Voice Frontend, an Auditor and an Orchestrator, and speaks with one GPT-Live voice.
 
 **Not:** An Agent, coding harness, Agent host, or a single model.
 
@@ -109,11 +109,21 @@ The single character the User talks to: socially fluent, a little modest about e
 
 **Context:** Voice Interaction
 
-The realtime speech component of the Voice Agent. It owns turn-taking, interruption, conversational repair and spoken phrasing. It has no session tools: when the User asks for or about work, it raises a Handoff and waits for the Session Orchestrator. It treats Orchestrator context as background, phrases ordinary news naturally and preserves exact readbacks and dictation verbatim.
+The realtime speech component of the Voice Agent. It owns turn-taking, interruption, conversational repair and spoken phrasing. It has no session tools: when the User asks for or about work, it raises a Handoff and waits for the Orchestrator. It treats Orchestrator context as background, phrases ordinary news naturally and preserves exact readbacks and dictation verbatim.
 
 **Not:** An engineering authority or a source of session state.
 
-### Session Orchestrator
+### Auditor
+
+**Context:** Voice Interaction
+
+The Auditor compares both sides of the audible conversation with the Voice Call's provisional transcript. Its private, bounded listening history includes its own observations. It receives no Orchestrator context, tools, Memory or Agent state. It notices discrepancies in either direction, including systematic misrecognition, mispronunciation, unsuccessful conversational repair and changes in acoustic conditions. An accent is not an error. The Auditor can remain silent.
+
+### Finding
+
+A fallible observation from the Auditor, added to the Orchestrator's context without editing the transcript. An ordinary Finding waits for the next wake. An urgent Finding can wake the Orchestrator during the call when a consequential misunderstanding needs attention. Neither authorizes an action, identifies a User, supplies consent or takes the place of a confirmation. Only the Orchestrator decides how to respond.
+
+### Orchestrator
 
 **Context:** Session Management and Voice Interaction
 
@@ -123,7 +133,7 @@ It is a client of Session Management, never a replacement for it: Managed Sessio
 
 Its context is bounded by its own judgment: it compacts by rewriting its Memory, which drops earlier conversation from its context (see Memory).
 
-It **snoozes**: it thinks only when woken, by a Handoff or its Continuation, or by a harness event that plausibly requires steering the Voice Frontend or the Sandbox again. Waking events are caller input (keypad digits, a Whiteboard Answer, the last file of an Upload drop, whether it landed or failed), a browser claiming a Pairing Code (the User is waiting to be asked whether it is theirs), a Whiteboard error to redraw, a Permission Request or Elicitation, a Prompt Turn's end or failure, a Bid, a recording saved or failed, the Agent becoming unavailable or a Sandbox restart failing, the Agent Connection arriving when work waits on it (a session operation failed fast while it was starting, or the Orchestrator restarted the Sandbox itself), a Pairing Code that lapsed unclaimed, the first call's tour, and the outcome of a Compaction the User asked about (one given a focus). Every other event (a call starting or ending, earlier files of an Upload drop, a browser connecting or going stale, a Permission Request answered elsewhere, a turn begun elsewhere or by Steering, a discarded recording, the Agent Connection starting, a keypad restart, a voluntary Compaction's outcome) is appended in order and reaches it with the next woken step, as background that may be stale. A woken run ends when a step makes no tool call, or only speech requests, none of which declares that more follows.
+It **snoozes**: it thinks only when woken, by a Handoff or its Continuation, or by a harness event that plausibly requires steering the Voice Frontend or the Sandbox again. Waking events are an urgent Finding, caller input (keypad digits, a Whiteboard Answer, the last file of an Upload drop, whether it landed or failed), a browser claiming a Pairing Code (the User is waiting to be asked whether it is theirs), a Whiteboard error to redraw, a Permission Request or Elicitation, a Prompt Turn's end or failure, a Bid, a recording saved or failed, the Agent becoming unavailable or a Sandbox restart failing, the Agent Connection arriving when work waits on it (a session operation failed fast while it was starting, or the Orchestrator restarted the Sandbox itself), a Pairing Code that lapsed unclaimed, the first call's tour, and the outcome of a Compaction the User asked about (one given a focus). Every other event (a call starting or ending, earlier files of an Upload drop, a browser connecting or going stale, a Permission Request answered elsewhere, a turn begun elsewhere or by Steering, a discarded recording, the Agent Connection starting, a keypad restart, a voluntary Compaction's outcome) is appended in order and reaches it with the next woken step, as background that may be stale. A woken run ends when a step makes no tool call, or only speech requests, none of which declares that more follows.
 
 Its retained conversation is **append-only** between Compactions and backstop cuts. Earlier items, including opaque reasoning items, remain in order. Fixed instructions, pinned Memory and the conversation form the reusable context shared by ordinary steps, the Memory writer and the next call's welcome writer. Only the latest Current Activity is authoritative. A provider continuation can include superseded snapshots; they never enter retained history and disappear on reconstruction. The provider adapter must place cache boundaries on the reusable context. Actual reuse depends on provider rendering and cache availability; measure it from token usage.
 
@@ -133,7 +143,7 @@ Its retained conversation is **append-only** between Compactions and backstop cu
 
 **Context:** Voice Interaction
 
-When a User asks to see or hear what is in a file, the Session Orchestrator can examine it directly and discuss it over the telephone. The User can interrupt, ask about a detail or change focus. This requires neither a Display nor a new Agent assignment. Playing audio to the User and examining audio for the User are separate operations.
+When a User asks to see or hear what is in a file, the Orchestrator can examine it directly and discuss it over the telephone. The User can interrupt, ask about a detail or change focus. This requires neither a Display nor a new Agent assignment. Playing audio to the User and examining audio for the User are separate operations.
 
 One file is in focus at a time. A Workspace video stays in the Sandbox; the Orchestrator can request frames and sound from selected intervals. Its observations apply to those samples. The live attachment ends on replacement, disconnection or removal of its receipt from context. Conversation history keeps the request and what was said about it. A later conversation can reopen the source if it still exists.
 
@@ -141,7 +151,7 @@ One file is in focus at a time. A Workspace video stays in the Sandbox; the Orch
 
 **Context:** Voice Interaction
 
-The cost of the Voice Call covers the Session Orchestrator, Voice Frontend and telephone connections. The User can ask at any time for this estimate, Agent inference and their combined cost. Agent inference counts increases reported across Agent Sessions while the call is attached. Reports can lag, and work can continue after hangup. Both estimates exclude Sandbox hosting and web services.
+The cost of the Voice Call covers the Orchestrator (including Auditor usage), Voice Frontend and telephone connections. The User can ask at any time for this estimate, Agent inference and their combined cost. Agent inference counts increases reported across Agent Sessions while the call is attached. Reports can lag, and work can continue after hangup. Both estimates exclude Sandbox hosting and web services.
 
 The ordinary Voice Call has a one-hour limit. At 15, 30, 45 and 55 minutes the harness asks the Voice Frontend to say the elapsed time and cumulative call estimate, or that the estimate is unavailable. It adds a separate amount for any recorded Agent inference. The last notice also gives the remaining time and explains that the User can call back. Reconnecting within a Voice Call keeps its original clock. At the limit the call ends with a spoken explanation. A new call starts a new clock; ongoing Agent work continues.
 
@@ -149,7 +159,7 @@ The ordinary Voice Call has a one-hour limit. At 15, 30, 45 and 55 minutes the h
 
 **Context:** Voice Interaction
 
-The Session Orchestrator can write a short TypeScript program against a bounded set of operations. The entire program is checked before execution. Its variables last for one execution. Host calls may suspend the program transparently while the Voice Call continues. Earlier effects can survive a later execution failure. The host determines authority from the live Voice Call, never from types or program arguments.
+The Orchestrator can write a short TypeScript program against a bounded set of operations. The entire program is checked before execution. Its variables last for one execution. Host calls may suspend the program transparently while the Voice Call continues. Earlier effects can survive a later execution failure. The host determines authority from the live Voice Call, never from types or program arguments.
 
 Prefer direct assistance when the User participates in the inquiry. Delegate independent assignments, work requiring arbitrary software and sustained investigation. A Sandbox operation (for instance transferring a recording) does not itself constitute an Assignment.
 
@@ -165,15 +175,15 @@ The User's collection of deliberately saved text Notes. The User directs creatio
 
 **Context:** Voice Interaction
 
-A requested one-shot timer or observation of future Activity for a specific Managed Session during a live connection. A match wakes the Session Orchestrator or requests a fixed spoken cue in a quiet moment. A mention is evidence of a mention only. A Watch cannot grant permission, suppress a mandatory event, or run after disconnect. The User can list and cancel Watches by voice.
+A requested one-shot timer or observation of future Activity for a specific Managed Session during a live connection. A match wakes the Orchestrator or requests a fixed spoken cue in a quiet moment. A mention is evidence of a mention only. A Watch cannot grant permission, suppress a mandatory event, or run after disconnect. The User can list and cancel Watches by voice.
 
 ### Memory
 
 **Context:** Voice Interaction
 
-The Session Orchestrator's curated, bounded note of what matters across Voice Calls: the User's preferences, ongoing projects, what each Managed Session is for, commitments, and loose ends. The Orchestrator alone writes it, and rewrites it whole rather than appending: a **Compaction** replaces the Memory and removes the conversation before a safe point (the start of the current Voice Call, or a recent stretch when the call is long) from the Orchestrator's context, archiving it for diagnostics. Compaction is the Orchestrator's own choice during a call: it senses its context size and decides when, typically as a chapter of work closes. When a Voice Call ends with a large context, Dogwalk compacts it through the end of that call, so the next call starts from the Memory, the closing words, and the Opening; the provider's cache has usually lapsed by the next call, so the shorter context costs nothing to reuse and less to carry. During a Voice Call the User is told briefly that the Voice Agent is tidying its notes and can keep talking: the Memory is written apart from the Orchestrator's ordinary work, which never waits on it (a Handoff or a hangup goes ahead), and the conversation it removes is only what it summarized, never what was added meanwhile. A Compaction outlives a call that ends while it runs, since a hangup may be accidental and the User may call back expecting the Voice Agent to remember. The Memory is pinned at the head of every Orchestrator model call and informs the Opening's welcome line. A backstop drops the oldest context when the Orchestrator neglects to compact and its context grows near the model's limit, and records that it happened.
+The Orchestrator's curated, bounded note of what matters across Voice Calls: the User's preferences, ongoing projects, what each Managed Session is for, commitments, and loose ends. The Orchestrator alone writes it, and rewrites it whole rather than appending: a **Compaction** replaces the Memory and removes the conversation before a safe point (the start of the current Voice Call, or a recent stretch when the call is long) from the Orchestrator's context, archiving it for diagnostics. Compaction is the Orchestrator's own choice during a call: it senses its context size and decides when, typically as a chapter of work closes. When a Voice Call ends with a large context, Dogwalk compacts it through the end of that call, so the next call starts from the Memory, the closing words, and the Opening; the provider's cache has usually lapsed by the next call, so the shorter context costs nothing to reuse and less to carry. During a Voice Call the User is told briefly that the Voice Agent is tidying its notes and can keep talking: the Memory is written apart from the Orchestrator's ordinary work, which never waits on it (a Handoff or a hangup goes ahead), and the conversation it removes is only what it summarized, never what was added meanwhile. A Compaction outlives a call that ends while it runs, since a hangup may be accidental and the User may call back expecting the Voice Agent to remember. The Memory is pinned at the head of every Orchestrator model call and informs the Opening's welcome line. A backstop drops the oldest context when the Orchestrator neglects to compact and its context grows near the model's limit, and records that it happened.
 
-The User does not edit the Memory directly; they may ask the Voice Agent to remember or forget something, which the Orchestrator honors at its next Compaction. It is readable, read-only, on the Diagnostics Surface, and the Session Orchestrator can draw it on a Display.
+The User does not edit the Memory directly; they may ask the Voice Agent to remember or forget something, which the Orchestrator honors at its next Compaction. It is readable, read-only, on the Diagnostics Surface, and the Orchestrator can draw it on a Display.
 
 The Memory has no expiry of its own: it lives exactly as long as its User and is wiped when the User is reaped. The Opening tells the Orchestrator how long it has been since the last call, so an old Memory is treated as old rather than lost.
 
@@ -228,9 +238,9 @@ not belong inline in Call Activity when they are large; store bounded diagnostic
 details or references. The Diagnostics Surface presents a redacted projection by
 default and requires an explicit, session-only opt-in to reveal verbose details.
 
-The Session Orchestrator may read the current User's recent Call Activity to explain interruptions, and each call begins with a since-last-call summary (how the previous call ended, including provider errors such as moderation, recovery actions, failed Prompt Turns, and its last words) as context for the Opening.
+The Orchestrator may read the current User's recent Call Activity to explain interruptions, and each call begins with a since-last-call summary (how the previous call ended, including provider errors such as moderation, recovery actions, failed Prompt Turns, and its last words) as context for the Opening.
 
-An active caller connects to the Voice Agent independently of Sandbox availability. Live work or a Workspace request triggers activation. Session Management can list and inspect its persisted projection while disconnected. When the Agent is still starting, the Session Orchestrator continues the conversation and acts on held requests once the connection is ready. A broken Sandbox can be handled through recovery while personal assistance remains available.
+An active caller connects to the Voice Agent independently of Sandbox availability. Live work or a Workspace request triggers activation. Session Management can list and inspect its persisted projection while disconnected. When the Agent is still starting, the Orchestrator continues the conversation and acts on held requests once the connection is ready. A broken Sandbox can be handled through recovery while personal assistance remains available.
 
 A provider ending the voice connection is not a User hanging up, and neither cancels Prompt Turns; Agent work continues without the Agent Connection. A Voice Call may contain several voice sessions (after a drop, recovery can start another). A voice session ends at the first of the provider's close event or the loss of the control sideband; the Voice Call ends only when the telephony provider reports it complete. Each voice session's transcript is saved as it grows, so one whose end was never observed still files its transcript and last words when the telephony report arrives or the next voice session attaches.
 
@@ -238,13 +248,13 @@ A provider ending the voice connection is not a User hanging up, and neither can
 
 **Context:** Voice Interaction
 
-The first words of a Voice Call. Dogwalk states carrier attestation for caller ID as context, then a welcome and a chance to speak. First calls explain number-based access. Returning calls add a prepared greeting, relevant changes and any abnormal ending. Near the monthly budget the caller hears a spending warning. The Session Orchestrator receives the exact words and does not repeat them.
+The first words of a Voice Call. Dogwalk states carrier attestation for caller ID as context, then a welcome and a chance to speak. First calls explain number-based access. Returning calls add a prepared greeting, relevant changes and any abnormal ending. Near the monthly budget the caller hears a spending warning. The Orchestrator receives the exact words and does not repeat them.
 
 ### Keypad Conventions
 
 **Context:** Voice Interaction
 
-Telephone keypad presses have fixed meanings that depend on the mode of the Voice Call, and the fixed meanings bypass the Session Orchestrator:
+Telephone keypad presses have fixed meanings that depend on the mode of the Voice Call, and the fixed meanings bypass the Orchestrator:
 
 | Mode | Key | Meaning |
 |---|---|---|
@@ -252,7 +262,7 @@ Telephone keypad presses have fixed meanings that depend on the mode of the Voic
 | Conversation | pound | Stop talking: the Voice Frontend stops speaking and listens |
 | Conversation | one | Instant status: a deterministic readout of Managed Sessions from the persisted projection |
 | Conversation | zero | Repeat the Voice Frontend's last utterance |
-| Conversation | other digits | Caller input, sent to the Session Orchestrator with the conversation around it |
+| Conversation | other digits | Caller input, sent to the Orchestrator with the conversation around it |
 | Voice Recording | pound | Save the recording |
 | Voice Recording | star | Discard the recording |
 | System Menu | see below | Menu choices |
@@ -261,7 +271,7 @@ Telephone keypad presses have fixed meanings that depend on the mode of the Voic
 
 **Context:** Voice Interaction, with Agent Hosting actions
 
-A deterministic in-call menu opened with star: no model interprets it, the Voice Frontend does not hear the caller while it is open, and pre-rendered prompts speak it. It holds only what must work when the Voice Agent cannot hear the User or cannot think straight: one restarts the Sandbox after a second press of one confirms that running work stops; two hands the call to the deterministic recovery menu; star, or fifteen seconds without a key after the prompt, returns to the conversation. Routine operations go by voice instead: status (also keypad one outside the menu), hanging up, pairing a browser, and a restart the User confirms aloud (the Session Orchestrator's restart tool, which shares the menu's restart). The recovery menu covers GPT-Live being unavailable and is the only route to replacing a Sandbox; a dead Sandbox alone is a voice matter, since the Session Orchestrator runs without it. The Session Orchestrator learns of a keypad restart through a harness event. Menu actions are recorded as Call Activity.
+A deterministic in-call menu opened with star: no model interprets it, the Voice Frontend does not hear the caller while it is open, and pre-rendered prompts speak it. It holds only what must work when the Voice Agent cannot hear the User or cannot think straight: one restarts the Sandbox after a second press of one confirms that running work stops; two hands the call to the deterministic recovery menu; star, or fifteen seconds without a key after the prompt, returns to the conversation. Routine operations go by voice instead: status (also keypad one outside the menu), hanging up, pairing a browser, and a restart the User confirms aloud (the Orchestrator's restart tool, which shares the menu's restart). The recovery menu covers GPT-Live being unavailable and is the only route to replacing a Sandbox; a dead Sandbox alone is a voice matter, since the Orchestrator runs without it. The Orchestrator learns of a keypad restart through a harness event. Menu actions are recorded as Call Activity.
 
 **Not:** The recovery menu outside the Voice Agent, which is reached when realtime voice is unavailable.
 
@@ -313,7 +323,7 @@ Dogwalk's application record for one Agent Session. It projects Agent events int
 
 **Maps to:** Exactly one Agent Session while attached.
 
-A Managed Session is rooted in one Workspace directory chosen when it is created, and keeps it for life: loading its Agent Session must reuse that directory, because the Agent binds the session (and the project instructions, skills, and configuration it applies) to it. When the recorded directory is missing or the Agent reports a different one, Session Management repairs the record from the Agent's session listing rather than leaving the session unavailable. The Session Orchestrator roots a Managed Session in the project directory the work concerns, never in home with instructions to work elsewhere; a project that must first be cloned is cloned by one Managed Session and worked on by a new one rooted in the clone.
+A Managed Session is rooted in one Workspace directory chosen when it is created, and keeps it for life: loading its Agent Session must reuse that directory, because the Agent binds the session (and the project instructions, skills, and configuration it applies) to it. When the recorded directory is missing or the Agent reports a different one, Session Management repairs the record from the Agent's session listing rather than leaving the session unavailable. The Orchestrator roots a Managed Session in the project directory the work concerns, never in home with instructions to work elsewhere; a project that must first be cloned is cloned by one Managed Session and worked on by a new one rooted in the clone.
 
 **Not:** An Agent process, Prompt Turn, or long-running task.
 
@@ -400,7 +410,7 @@ Control records, and the audit tail as sibling roots. Bounded context is a label
 on each node, not the organizing structure.
 
 The operator may also inspect a live sequence diagram: a chronological projection
-of observed Voice Frontend, Session Orchestrator, session-management, and Agent
+of observed Voice Frontend, Orchestrator, session-management, and Agent
 messages and spans, including millisecond server timings where recorded. It is
 independent of the Paired Browser and requires operator authentication on every
 request, so observing a Voice Call does not require pairing with its User. A lane
@@ -440,9 +450,9 @@ inform future User-facing designs without exposing other Users' calls to them.
 
 An optional second surface for the User: a browser tab joined to one Display, showing only that Display's Whiteboards. It never starts, steers, or authorizes anything; every action stays in the Voice Call. It complements the eyes-free norm for the moments a User wants to read rather than listen, such as reading a Report, thinking, and calling back with feedback, or wants their hands on the Sandbox (see Human Takeover).
 
-Pairing uses a spoken **Pairing Code** and the User's spoken confirmation. On request, the Session Orchestrator creates a fresh code in the Wormhole-style shape `number-word-word`: a numeric prefix from 1 to 999 and two random words. The prefix is a **Nameplate**, unique among outstanding codes, which routes a claim without revealing the words. The Orchestrator has the Voice Frontend speak the returned code clearly for the User to type into `/pair`. No microphone, acoustic decoding, speakerphone, or separate device is required. When a browser claims the code, a `pairing_claimed` harness event wakes the Session Orchestrator, which has the Voice Frontend name the claiming browser and its rough location and ask whether it is the User's; it accepts the browser (`accept_browser`) on a yes and refuses it (`refuse_browser`) on a no. Knowing or speaking a code authorizes nothing; the User's spoken confirmation, acted on by the Voice Agent, accepts a browser. That is a convenience, not a security boundary: a model can complete a pairing, which adds nothing a prompt-injected Agent lacks, since the Agent in the Sandbox already holds `sudo` and unrestricted egress (see `ACCESS_THREAT_MODEL.md`). A Pairing Code works once and must be claimed within ninety seconds; a claim made in time waits for the User's answer until it is accepted or refused, a new code replaces it, or the call ends. Creating a new code replaces the User's previous outstanding code and any claim waiting on it. The code is a rendezvous secret, not an implementation of the Magic Wormhole protocol.
+Pairing uses a spoken **Pairing Code** and the User's spoken confirmation. On request, the Orchestrator creates a fresh code in the Wormhole-style shape `number-word-word`: a numeric prefix from 1 to 999 and two random words. The prefix is a **Nameplate**, unique among outstanding codes, which routes a claim without revealing the words. The Orchestrator has the Voice Frontend speak the returned code clearly for the User to type into `/pair`. No microphone, acoustic decoding, speakerphone, or separate device is required. When a browser claims the code, a `pairing_claimed` harness event wakes the Orchestrator, which has the Voice Frontend name the claiming browser and its rough location and ask whether it is the User's; it accepts the browser (`accept_browser`) on a yes and refuses it (`refuse_browser`) on a no. Knowing or speaking a code authorizes nothing; the User's spoken confirmation, acted on by the Voice Agent, accepts a browser. That is a convenience, not a security boundary: a model can complete a pairing, which adds nothing a prompt-injected Agent lacks, since the Agent in the Sandbox already holds `sudo` and unrestricted egress (see `ACCESS_THREAT_MODEL.md`). A Pairing Code works once and must be claimed within ninety seconds; a claim made in time waits for the User's answer until it is accepted or refused, a new code replaces it, or the call ends. Creating a new code replaces the User's previous outstanding code and any claim waiting on it. The code is a rendezvous secret, not an implementation of the Magic Wormhole protocol.
 
-A pairing attempt never ends in silence. If no browser claims the code before its ninety-second expiry, the Session Orchestrator is woken by a `pairing_unclaimed` harness event, tells the User that it expired, and offers a fresh code. Code text is kept out of diagnostic events, Memory, and Workspace files; only its hash and Nameplate are stored for claim verification, apart from unavoidable spoken and model conversation content.
+A pairing attempt never ends in silence. If no browser claims the code before its ninety-second expiry, the Orchestrator is woken by a `pairing_unclaimed` harness event, tells the User that it expired, and offers a fresh code. Code text is kept out of diagnostic events, Memory, and Workspace files; only its hash and Nameplate are stored for claim verification, apart from unavoidable spoken and model conversation content.
 
 Ending or disconnecting the call expires its outstanding code and any waiting browser claim. A later call cannot approve that claim, including a voice-session reconnection within the same call. Already accepted browser credentials survive as before.
 
@@ -452,7 +462,7 @@ Several browsers may be paired at once, each accepted by its own confirmation an
 
 An accepted browser holds a credential that names its Sandbox Assignment's Voice Session and a secret checked only there, kept in that browser tab's session storage. It outlasts the Voice Call and lapses after an hour without use, twelve hours in all, when the User unpairs it from the page, or when the Sandbox is replaced. Its connection never keeps Agent work or the Sandbox awake.
 
-The page carries a build identity (a hash of its source) and sends it when it connects, so a tab loaded before a deploy is known to be **stale**: it lacks newer features, such as Whiteboard components. A reload keeps the pairing, so a stale page reloads itself once nothing would be lost (no field in use, no half-answered board, no open Access Element, which only a click reopens). A page too old to know its build cannot, so the Session Orchestrator hears `browser_page_stale` with its next woken step (and `paired_browser.page_stale` in inspection; a draw on that page reports it too) and asks the User to reload; a Whiteboard error from a stale page says the page is out of date.
+The page carries a build identity (a hash of its source) and sends it when it connects, so a tab loaded before a deploy is known to be **stale**: it lacks newer features, such as Whiteboard components. A reload keeps the pairing, so a stale page reloads itself once nothing would be lost (no field in use, no half-answered board, no open Access Element, which only a click reopens). A page too old to know its build cannot, so the Orchestrator hears `browser_page_stale` with its next woken step (and `paired_browser.page_stale` in inspection; a draw on that page reports it too) and asks the User to reload; a Whiteboard error from a stale page says the page is out of date.
 
 The page has no views of its own: no file browser, Managed Session view, call timeline, or live feed of the call. Anything the User should see is drawn as a Whiteboard; the call's own record stays on the Diagnostics Surface.
 
@@ -462,9 +472,9 @@ The page has no views of its own: no file browser, Managed Session view, call ti
 
 **Context:** Voice Interaction, shown on Paired Browsers
 
-A named place the Session Orchestrator draws Whiteboards, so a User with several screens can keep a report on one and a preview on another. The name is pronounceable and chosen in the pairing ceremony: the Voice Agent proposes one (from the kind of device, or the next of a short list) and the User may say another; it can be renamed by voice. A Display is a channel, not a device: every browser joined to it shows the same board, so a phone and a laptop on the same Display mirror each other, and a browser paired to a Display that still has a browser joined picks up its boards. Names usually name roles rather than hardware: a User giving a talk might pair a projector as "slides" and a laptop as "notes", and ask for the next slide and its notes together. A User may have any number of Displays; each takes its own pairing ceremony, so in practice there are few. A Display ends when its last browser's pairing ends (see Paired Browser for those lifetimes), when the User unpairs it, or when the Sandbox is replaced, and its boards and Access Grants go with it.
+A named place the Orchestrator draws Whiteboards, so a User with several screens can keep a report on one and a preview on another. The name is pronounceable and chosen in the pairing ceremony: the Voice Agent proposes one (from the kind of device, or the next of a short list) and the User may say another; it can be renamed by voice. A Display is a channel, not a device: every browser joined to it shows the same board, so a phone and a laptop on the same Display mirror each other, and a browser paired to a Display that still has a browser joined picks up its boards. Names usually name roles rather than hardware: a User giving a talk might pair a projector as "slides" and a laptop as "notes", and ask for the next slide and its notes together. A User may have any number of Displays; each takes its own pairing ceremony, so in practice there are few. A Display ends when its last browser's pairing ends (see Paired Browser for those lifetimes), when the User unpairs it, or when the Sandbox is replaced, and its boards and Access Grants go with it.
 
-The Session Orchestrator draws on a Display by name, and senses every Display without changing it: its name, whether any joined browser has the page open, a summary of what it shows, and its live Access Grants. Drawing on a Display no browser has open is allowed (the board waits there), and the Orchestrator says so rather than implying the User can see it.
+The Orchestrator draws on a Display by name, and senses every Display without changing it: its name, whether any joined browser has the page open, a summary of what it shows, and its live Access Grants. Drawing on a Display no browser has open is allowed (the board waits there), and the Orchestrator says so rather than implying the User can see it.
 
 **Not:** A Paired Browser (a browser joins a Display), a Whiteboard (a Display shows a sequence of them), or a monitor arrangement Dogwalk knows about.
 
@@ -472,11 +482,11 @@ The Session Orchestrator draws on a Display by name, and senses every Display wi
 
 **Context:** Voice Interaction, shown on a Display
 
-A board the Session Orchestrator draws on a Display in a small declarative UI language (openui-lang): a quick diagram, table, chart, comparison, or form, or a set of small decisions such as proposed edits shown as before and after, each to accept or reject. It is the escape hatch for moments that outgrow voice, so the User can keep moving until they reach a full computer.
+A board the Orchestrator draws on a Display in a small declarative UI language (openui-lang): a quick diagram, table, chart, comparison, or form, or a set of small decisions such as proposed edits shown as before and after, each to accept or reject. It is the escape hatch for moments that outgrow voice, so the User can keep moving until they reach a full computer.
 
-A Whiteboard can be answered on the page (choices, text, buttons). A **Whiteboard Answer** is caller input, like keypad digits or the answer to an Elicitation: the Session Orchestrator takes it into account and is woken by it, so the call hears in words that it arrived. It is never authorization: it cannot resolve a Permission Request, and the Session Orchestrator confirms consequential answers aloud before acting on them. The User may always answer by voice instead, and that counts the same. The Voice Agent says aloud what it drew, so the call remains complete without the page.
+A Whiteboard can be answered on the page (choices, text, buttons). A **Whiteboard Answer** is caller input, like keypad digits or the answer to an Elicitation: the Orchestrator takes it into account and is woken by it, so the call hears in words that it arrived. It is never authorization: it cannot resolve a Permission Request, and the Orchestrator confirms consequential answers aloud before acting on them. The User may always answer by voice instead, and that counts the same. The Voice Agent says aloud what it drew, so the call remains complete without the page.
 
-A board may show an image an Agent left in the Workspace (PNG, JPEG, GIF, WebP, or SVG), named by its Workspace path: the program carries the path, never the bytes or a URL. The Sandbox is the only store of Workspace content: Dogwalk keeps a board's program, not copies of the files it shows. A browser reads each image through its pairing when it shows the board, and only while the Sandbox is running; while it sleeps, an image not already loaded shows its description and that a call wakes the Sandbox. A page left open keeps what it has loaded. The image is the file as it is when loaded, so it can differ from what the Voice Agent described if the file has changed since. When the Session Orchestrator draws a board, Dogwalk checks each path (present, inside the Workspace, the image its name says, not too large), and the Orchestrator learns which images failed from the draw itself; a failed image shows its description and the reason, and the rest of the board still works. Images are a presentation of ordinary files, outside Agent Integration; no Agent learns that a board showed one.
+A board may show an image an Agent left in the Workspace (PNG, JPEG, GIF, WebP, or SVG), named by its Workspace path: the program carries the path, never the bytes or a URL. The Sandbox is the only store of Workspace content: Dogwalk keeps a board's program, not copies of the files it shows. A browser reads each image through its pairing when it shows the board, and only while the Sandbox is running; while it sleeps, an image not already loaded shows its description and that a call wakes the Sandbox. A page left open keeps what it has loaded. The image is the file as it is when loaded, so it can differ from what the Voice Agent described if the file has changed since. When the Orchestrator draws a board, Dogwalk checks each path (present, inside the Workspace, the image its name says, not too large), and the Orchestrator learns which images failed from the draw itself; a failed image shows its description and the reason, and the rest of the board still works. Images are a presentation of ordinary files, outside Agent Integration; no Agent learns that a board showed one.
 
 A board may likewise show a **Document**, a Workspace file read the same way (rendered Markdown, PDF, audio, video, tables, code, or an HTML report). HTML renders isolated: scripts run at an opaque origin with no network access, so reports meant for a board are self-contained, except that an image whose source is a Workspace path (absolute, or relative to the report) is read with it.
 
@@ -492,9 +502,9 @@ The program never carries a credential or a signed URL; it names what it means. 
 
 The authority behind an **Access Element**, a board element that reaches into the running Sandbox: a **Terminal** (a browser shell in the Sandbox), a **Desktop** (the Sandbox's virtual desktop), a **Preview** (a port an Agent's service listens on, such as a development server or a file server it started, shown inline or in a new tab), **SSH Access** (a copyable command or configuration, not a link), a **Download** (a Workspace file read at the moment it is opened), or an **Upload** (a drop zone that writes the User's files into the Sandbox). The program names only the element and its target (`Preview(8080)`, `Terminal()`, `Download("out/report.zip")`, `Upload("talk-slides")`, where `Upload()` means the upload root); Dogwalk holds the authority. Terminal, Desktop and SSH Access have no target; their optional argument is a label, not a session selector.
 
-Drawing an Access Element during a Voice Call creates its Access Grant: scoped to that Display and that target, with an expiry the board shows: an hour unless the User asks for longer ("for the talk", "for the afternoon"), never beyond twelve hours or its Display. SSH Access needs no confirmation beyond the request that drew it. Opening the element from a browser joined to the Display within the grant mints a short-lived credential (a provider-signed link or an SSH token) for that open; the credential never reaches the Voice Agent, the Session Orchestrator's context, Memory, the Workspace, or diagnostic events. A signed link is a bearer capability: anyone holding it can use it until it expires or is revoked; it is not bound to that browser's identity. Nothing on a Whiteboard wakes the Sandbox: opening an Access Element while the Sandbox is stopped shows that it is asleep and that a call wakes it, and the grant is unaffected. An open Access Element keeps a running Sandbox awake, since idle pausing would otherwise end the User's work under them. Credentials are minted fresh on each open, so a Preview's address is not stable across opens or grants. A grant ends at its expiry, when the User revokes it by voice, when its board leaves the few its Display retains, when its Display ends, or when the Sandbox is replaced; a credential minted under it is revoked with it where the provider allows, and otherwise lapses by its own shorter expiry. Ending a grant closes its Terminal and Desktop pages (other Displays' too, which may open theirs again) and stops its links opening, but is not a complete disconnect guarantee: an app already open in a Preview may stay connected, and SSH Access cannot be revoked, so each command connects for minutes and a session already open lasts until it disconnects or the Sandbox restarts. An expired element stays on the board, marked expired; drawing it again in a call creates a new grant.
+Drawing an Access Element during a Voice Call creates its Access Grant: scoped to that Display and that target, with an expiry the board shows: an hour unless the User asks for longer ("for the talk", "for the afternoon"), never beyond twelve hours or its Display. SSH Access needs no confirmation beyond the request that drew it. Opening the element from a browser joined to the Display within the grant mints a short-lived credential (a provider-signed link or an SSH token) for that open; the credential never reaches the Voice Agent, the Orchestrator's context, Memory, the Workspace, or diagnostic events. A signed link is a bearer capability: anyone holding it can use it until it expires or is revoked; it is not bound to that browser's identity. Nothing on a Whiteboard wakes the Sandbox: opening an Access Element while the Sandbox is stopped shows that it is asleep and that a call wakes it, and the grant is unaffected. An open Access Element keeps a running Sandbox awake, since idle pausing would otherwise end the User's work under them. Credentials are minted fresh on each open, so a Preview's address is not stable across opens or grants. A grant ends at its expiry, when the User revokes it by voice, when its board leaves the few its Display retains, when its Display ends, or when the Sandbox is replaced; a credential minted under it is revoked with it where the provider allows, and otherwise lapses by its own shorter expiry. Ending a grant closes its Terminal and Desktop pages (other Displays' too, which may open theirs again) and stops its links opening, but is not a complete disconnect guarantee: an app already open in a Preview may stay connected, and SSH Access cannot be revoked, so each command connects for minutes and a session already open lasts until it disconnects or the Sandbox restarts. An expired element stays on the board, marked expired; drawing it again in a call creates a new grant.
 
-An Upload is the one write path. Files land only in a folder under the Sandbox's upload root (`~/uploads/`), never in a project directory, where a new `AGENTS.md` or dotfile would be picked up by an Agent or a tool; `~/uploads/` is never a project and never a Managed Session's directory, so Agents copy files out deliberately. Like a Download it mints no credential. Its grant carries caps (25 MB per file, 20 files, 100 MB in all) and accepts files for its whole lifetime, including after the call, but only while the Sandbox runs. A file never overwrites (a taken name gets a numbered copy), never becomes a dotfile, and is written without the execute bit. Each file reaches the Session Orchestrator as a harness event (path, size, declared type, never the bytes), and so does a failed attempt, up to a cap per grant; the last file of a drop wakes it. Revoking the grant refuses new files; one already arriving finishes. The Orchestrator, not the harness, decides whether to tell an Agent (a new prompt, or a Steer when the User was waiting on that session) and says aloud what arrived. No Agent learns that a board delivered a file. An upload is caller input, never authorization, and a convenience: never the only way to get a file into the Workspace.
+An Upload is the one write path. Files land only in a folder under the Sandbox's upload root (`~/uploads/`), never in a project directory, where a new `AGENTS.md` or dotfile would be picked up by an Agent or a tool; `~/uploads/` is never a project and never a Managed Session's directory, so Agents copy files out deliberately. Like a Download it mints no credential. Its grant carries caps (25 MB per file, 20 files, 100 MB in all) and accepts files for its whole lifetime, including after the call, but only while the Sandbox runs. A file never overwrites (a taken name gets a numbered copy), never becomes a dotfile, and is written without the execute bit. Each file reaches the Orchestrator as a harness event (path, size, declared type, never the bytes), and so does a failed attempt, up to a cap per grant; the last file of a drop wakes it. Revoking the grant refuses new files; one already arriving finishes. The Orchestrator, not the harness, decides whether to tell an Agent (a new prompt, or a Steer when the User was waiting on that session) and says aloud what arrived. No Agent learns that a board delivered a file. An upload is caller input, never authorization, and a convenience: never the only way to get a file into the Workspace.
 
 Drawing is the authorization, and it happens over voice in a call, the same channel that admits the User; a Whiteboard Answer cannot create a grant. What is on the far end is whatever the Agent started: Dogwalk owns the access, not the application.
 
@@ -504,24 +514,24 @@ Drawing is the authorization, and it happens over voice in a call, the same chan
 
 **Context:** Agent Hosting, opened through an Access Grant
 
-The User working in the Sandbox directly, for what Agents cannot do themselves: solving a CAPTCHA, completing a login or consent page, driving a GUI, browsing files, or running a terminal program such as an Agent's own interface (an OpenCode TUI attached to the shared service is co-present; see Co-presence). It is an activity, not a destination: the User opens an Access Element the Session Orchestrator drew, and the takeover lasts as long as its Access Grant. Dogwalk does not build file browsers or other tools for it; an Agent starts whatever the task needs and the Orchestrator draws a Preview of it.
+The User working in the Sandbox directly, for what Agents cannot do themselves: solving a CAPTCHA, completing a login or consent page, driving a GUI, browsing files, or running a terminal program such as an Agent's own interface (an OpenCode TUI attached to the shared service is co-present; see Co-presence). It is an activity, not a destination: the User opens an Access Element the Orchestrator drew, and the takeover lasts as long as its Access Grant. Dogwalk does not build file browsers or other tools for it; an Agent starts whatever the task needs and the Orchestrator draws a Preview of it.
 
 A Terminal opens a shell served from the Sandbox through an expiring, revocable signed link. Each open starts a fresh shell; Dogwalk does not relay terminal traffic or automatically select or reattach a multiplexer session. For work that must survive closing the tab, the User can run tmux and reattach from a later shell. A Desktop is the Sandbox's virtual desktop (with a browser that the User and, later, Agents can share), likewise viewed through a provider-signed link. Neither sends the provider's API key or Sandbox-wide preview token to the browser.
 
 A Human Takeover in use keeps the Sandbox awake, bounded by its Access Grant. It is a deliberate exception to the voice-only control rule: authorization still happens over voice (pairing requires the User's spoken confirmation, and the grant is drawn in a call)
 , but the actions taken during a takeover are the User's own, outside Session Management, so Managed Sessions do not see them except through their effects on the Workspace and, from a co-present Agent client, on Agent Sessions.
 
-**Not:** A Managed Session, an Agent Session, or a Prompt Turn. The Session Orchestrator does not operate it.
+**Not:** A Managed Session, an Agent Session, or a Prompt Turn. The Orchestrator does not operate it.
 
 ### Handoff
 
 **Context:** Voice Interaction
 
-The Voice Frontend's request for Session Orchestrator help, carrying the recent call transcript rather than a structured task. A later Handoff may continue, correct, cancel, or be independent of an earlier one; the Orchestrator decides which, preserving unrelated work. Speech or context sent in answer to a Handoff references it. Handoffs have no completion event: the Orchestrator's final speech request is the answer.
+The Voice Frontend's request for Orchestrator help, carrying the recent call transcript rather than a structured task. A later Handoff may continue, correct, cancel, or be independent of an earlier one; the Orchestrator decides which, preserving unrelated work. Speech or context sent in answer to a Handoff references it. Handoffs have no completion event: the Orchestrator's final speech request is the answer.
 
 A Handoff carries each transcribed word once: the words since the previous Handoff, up to the moment the Voice Frontend asked. The Voice Frontend may ask at a pause in the middle of a request and not ask again for the rest, so what the caller goes on to say after a Handoff, before the Voice Frontend answers and with no newer Handoff, reaches the Orchestrator as that Handoff's **Continuation**, once the caller pauses. A Continuation belongs to its Handoff: it is usually a correction or the rest of the request, and is answered under the same Handoff.
 
-A line such as `Silence: 35s` is timing metadata on the next spoken words. It describes a gap between transcribed speech on either side. It cannot establish acoustic silence, intent, or consent, and never wakes the Session Orchestrator on its own.
+A line such as `Silence: 35s` is timing metadata on the next spoken words. It describes a gap between transcribed speech on either side. It cannot establish acoustic silence, intent, or consent, and never wakes the Orchestrator on its own.
 
 **Not:** A Prompt Turn or an Assignment. One Handoff may start several Prompt Turns or none. A Continuation is not a new Handoff: the Voice Frontend did not ask for it.
 
@@ -535,7 +545,7 @@ A tool Dogwalk offers the Agent through OpenCode's client-hosted MCP (an MCP ser
 
 **Context:** Voice Interaction
 
-Waveform audio played into a Voice Call: a Workspace file an Agent produced, played on request, or one of the few ritual tones (the recording beep). It is the eyes-free analogue of showing an image. No event is marked by a sound alone (see Modeling Principles). The caller cannot interrupt a clip and the Voice Frontend does not hear it, so clips are short or announced, and the Session Orchestrator tells the Voice Frontend what was played. Telephone audio is narrowband.
+Waveform audio played into a Voice Call: a Workspace file an Agent produced, played on request, or one of the few ritual tones (the recording beep). It is the eyes-free analogue of showing an image. No event is marked by a sound alone (see Modeling Principles). The caller cannot interrupt a clip and the Voice Frontend does not hear it, so clips are short or announced, and the Orchestrator tells the Voice Frontend what was played. Telephone audio is narrowband.
 
 ### Voice Recording
 
@@ -547,7 +557,7 @@ The caller's own audio deliberately captured during a Voice Call into a personal
 
 **Context:** Voice Interaction
 
-The Session Orchestrator's version-controlled collection of Voice Agent Skills. The Manual discloses procedures progressively: the fixed instructions list names and triggers available for the current capabilities, a matching request loads a skill body with reference headings, and the Orchestrator reads individual sections as needed. The Manual grants no authority. General judgment about when to speak, how to preserve evidence and how to recover from interruptions belongs in the fixed instructions.
+The Orchestrator's version-controlled collection of Voice Agent Skills. The Manual discloses procedures progressively: the fixed instructions list names and triggers available for the current capabilities, a matching request loads a skill body with reference headings, and the Orchestrator reads individual sections as needed. The Manual grants no authority. General judgment about when to speak, how to preserve evidence and how to recover from interruptions belongs in the fixed instructions.
 
 ### Voice Agent Skill
 
@@ -612,9 +622,9 @@ A concise, User-safe projection of current Agent events: tool calls (kind, statu
 
 ### Current Activity
 
-The latest observation for each attached Managed Session, including those outside Following. Elapsed time since a phase began and age of the last evidence answer different questions. A reconnect invalidates open phases. Silence establishes no outcome. A bounded snapshot accompanies each Session Orchestrator request without waking it.
+The latest observation for each attached Managed Session, including those outside Following. Elapsed time since a phase began and age of the last evidence answer different questions. A reconnect invalidates open phases. Silence establishes no outcome. A bounded snapshot accompanies each Orchestrator request without waking it.
 
-A simple Handoff can end with a deterministic admission acknowledgment. When the User requests only notification, a verified completion while still Following on the same call can be announced once and recorded without waking the Session Orchestrator. Failed or cancelled turns, background Attention and summaries retain their normal wake.
+A simple Handoff can end with a deterministic admission acknowledgment. When the User requests only notification, a verified completion while still Following on the same call can be announced once and recorded without waking the Orchestrator. Failed or cancelled turns, background Attention and summaries retain their normal wake.
 
 ### Followed Session
 
@@ -749,7 +759,7 @@ A User remains active until their last path disappears. Revocation blocks new ca
 Sandbox reaping is a daily, bounded pass. A User's last Voice Call is the latest one that reached them (the Sandbox Assignment's creation if there is none); a Sandbox is never reaped while its User has a call in progress or one within the reap age, counting a call from their number before it is linked to them. Reaping takes the Sandbox out of service at once: atomically with that check, Dogwalk records the Sandbox for deletion and the Sandbox Assignment lets go of it (it becomes reaped, with no Sandbox). From then on nothing reaches the old Sandbox, and the User's next call gets a fresh one by the ordinary path; a reap is never undone. Deleting the old Sandbox at the provider is cleanup, and only the pass does it, in the same pass and later ones, retrying a refused deletion with growing intervals and flagging it for the operator after repeated refusals. A deleted Sandbox stays recorded, so it is never adopted again even if the provider still lists it for a while. The reap age is deployment configuration (30 days by default), and the operator can pause reaping into a dry run that only records candidates; a pause starts no new reaps and defers provider deletion, but never returns a reaped Sandbox to service.
 
 
-A reaped Sandbox is a different Workspace, handled as a replacement is: when the next call brings the fresh Sandbox, the Voice Session drops the old Sandbox's projection (Managed Sessions, pending Attention Requests, the Session Orchestrator's conversation, Whiteboard boards and Board Assets, and Paired Browsers with their Human Takeovers). The Memory survives, because it is the Session Orchestrator's knowledge of the User rather than state in the Sandbox; the Session Orchestrator is told the Sandbox was reaped, so it treats the Memory's sessions and files as gone. The Opening of the User's next call says the sandbox was cleared and starts fresh, in place of the welcome line written about the old Sandbox. That notice belongs to the reap itself, so it is given exactly once, however much later the provider finishes deleting the old Sandbox.
+A reaped Sandbox is a different Workspace, handled as a replacement is: when the next call brings the fresh Sandbox, the Voice Session drops the old Sandbox's projection (Managed Sessions, pending Attention Requests, the Orchestrator's conversation, Whiteboard boards and Board Assets, and Paired Browsers with their Human Takeovers). The Memory survives, because it is the Orchestrator's knowledge of the User rather than state in the Sandbox; the Orchestrator is told the Sandbox was reaped, so it treats the Memory's sessions and files as gone. The Opening of the User's next call says the sandbox was cleared and starts fresh, in place of the welcome line written about the old Sandbox. That notice belongs to the reap itself, so it is given exactly once, however much later the provider finishes deleting the old Sandbox.
 
 ### Attention Lifecycle
 
@@ -798,9 +808,9 @@ These canonical terms name Voice Agent tools as well as core methods. Narration 
 - A Workspace is not a Sandbox.
 - A voice call is not an Agent Connection.
 - A Handoff is not a Prompt Turn.
-- The System Menu is not the recovery menu, and neither is the Session Orchestrator.
+- The System Menu is not the recovery menu, and neither is the Orchestrator.
 - A Voice Call connecting is not the Agent Connection being ready.
-- The Session Orchestrator is not the Session Manager; its memory is not a store of record.
+- The Orchestrator is not the Session Manager; its memory is not a store of record.
 - Client-provided tools bind to an attachment, not to an Agent Session.
 - A co-present client is not a required interface.
 - Following a session is not directing it, and Stop Following is not closing or cancelling anything.
@@ -816,7 +826,7 @@ The following names may appear in adapter configuration and deployment documenta
   hands the active media leg to it over SIP; Dogwalk attaches a sideband and uses
   client delegation, so a GPT-Live delegation is the adapter form of a Handoff
   and its thinking and commentary appends carry Orchestrator context and speech.
-- **Responses API:** Current Session Orchestrator model protocol. Any compatible
+- **Responses API:** Current Orchestrator model protocol. Any compatible
   endpoint, including open-weight servers, may host the Orchestrator model.
 - **Daytona Secret:** Current mechanism for giving sandbox Agents inference
   credentials through an egress proxy without placing the value in the Sandbox.
@@ -856,11 +866,11 @@ The following language appears in Git history and is not canonical for productio
 - **ACP Client, ACP Agent, ACP Session, ACP Gateway, stop reason:** Dogwalk spoke the Agent Client Protocol until 2026-11-11 (issue #28). Production uses Agent Client, Agent, Agent Session, Agent Gateway, and outcome.
 - **Theme, Intensity, Runtime Dramaturgy:** Presentations of the session model as a fiction (Park's dog walk, Survey's away teams, Patrol's operatives, and Plain), a register ladder within one, and consulting a fiction's genre sources mid-call. Retired 2026-11-14 for a phase of direct, transparent speech; Git keeps `themes.ts` and the notes behind them.
 - **Earcon, Earcon Style:** Short sounds marking events (a turn ending, a Permission Request, a Progress Beat), as FM chimes or spoken labels, with a public soundboard at `/sounds`. Retired 2026-11-14: the call must be complete without sounds, so their information is spoken.
-- **Delegated backend:** The September 2026 arrangement where GPT-Live's managed Responses delegation ran session tools. Superseded by the Session Orchestrator under client delegation.
+- **Delegated backend:** The September 2026 arrangement where GPT-Live's managed Responses delegation ran session tools. Superseded by the Orchestrator under client delegation.
 
 ## Open Questions
 
-- Resolved: Dogwalk does not offer queued follow-up prompts. OpenCode runs a queued prompt inside the same execution as the turn before it, so the Session Orchestrator begins a follow-up Prompt Turn once the current one ends, and Steering covers input during a turn.
+- Resolved: Dogwalk does not offer queued follow-up prompts. OpenCode runs a queued prompt inside the same execution as the turn before it, so the Orchestrator begins a follow-up Prompt Turn once the current one ends, and Steering covers input during a turn.
 - Proactive speech about Activity is now limited to the Followed Session's Progress Beats, and attention from other sessions arrives as Bids. Still open: now that no sound marks a beat between narrations, whether the narration cadence should loosen, whether a failure streak is a good enough sign that a session is stuck, and whether the beat thresholds (4 s of quiet, 20 s between narrations) hold up in playtests. Also open: whether the production model's reasoning text (the Agent's reasoning events, counted per turn as `thoughts`) is worth narrating.
 - How should the Voice Agent resolve ambiguous spoken "stop" among stopping speech, cancelling one Prompt Turn, closing one Managed Session, stopping all Agent work, and ending the voice call?
 - Which parts of Assignment history belong to Dogwalk versus the Agent's retained session context?
@@ -868,9 +878,9 @@ The following language appears in Git history and is not canonical for productio
 - With earcons retired, some events have no spoken trace: a Prompt Turn begun by Steering just after a turn ended, Progress Beats between narrations, and the Sandbox finishing its start when nothing waits on it. Playtests should show whether any of these needs a spoken line.
 - The public landing page still presents the architecture through Park's dog-walk scene; a follow-up replaces it with a plain account.
 
-- Should the Session Orchestrator ever act without a live User utterance, for example starting a follow-up Prompt Turn after a failure? That is an authorization question first, and the current answer is no.
+- Should the Orchestrator ever act without a live User utterance, for example starting a follow-up Prompt Turn after a failure? That is an authorization question first, and the current answer is no.
 
-- Resolved: the Session Orchestrator's persistent context is compacted voluntarily into its Memory (see Memory), readable on a Paired Browser. Also resolved: a Sandbox replacement or reaping keeps it (see Identity and Hosting Lifecycle), and it has no expiry of its own, living exactly as long as its User (see Memory). Still open: should parts of the Memory also become notes in the Workspace, the way a coworker's notebook would be? If playtests show a stale Memory misleading a User back after a long absence, a rewrite on the first call after a long gap is the proposed remedy, not expiry.
+- Resolved: the Orchestrator's persistent context is compacted voluntarily into its Memory (see Memory), readable on a Paired Browser. Also resolved: a Sandbox replacement or reaping keeps it (see Identity and Hosting Lifecycle), and it has no expiry of its own, living exactly as long as its User (see Memory). Still open: should parts of the Memory also become notes in the Workspace, the way a coworker's notebook would be? If playtests show a stale Memory misleading a User back after a long absence, a rewrite on the first call after a long gap is the proposed remedy, not expiry.
 
 - When a newer Handoff arrives while work for an older one is in flight, which supersession rules belong in deterministic code rather than Orchestrator judgment?
 
@@ -878,9 +888,9 @@ The following language appears in Git history and is not canonical for productio
 - Access: what inactivity rule, if any, should retire a number before reassignment? How should guest spending be isolated from the operator and other callers?
 - Is there a limit on how many Managed Sessions the Voice Agent attends at once, and who decides when to let one go?
 
-- Should the Voice Frontend also receive recent conversation directly (as provider session history at call start), rather than only through the Session Orchestrator's reorienting speech?
+- Should the Voice Frontend also receive recent conversation directly (as provider session history at call start), rather than only through the Orchestrator's reorienting speech?
 
-- Pound now means stop talking in conversation, so a caller who presses pound to end a recording that the Voice Frontend only claimed to start no longer signals the Session Orchestrator. Should a pound press shortly after recording talk also reach it?
+- Pound now means stop talking in conversation, so a caller who presses pound to end a recording that the Voice Frontend only claimed to start no longer signals the Orchestrator. Should a pound press shortly after recording talk also reach it?
 - Should a System Menu restart wait for or inform in-flight Prompt Turns beyond the harness event, and should a restart be refused while a Permission Request is pending?
 - The Opening's welcome line is written when a call ends; how stale may it become (for example after days, or after work that changed what is unfinished) before Dogwalk prefers the neutral fallback?
 - A Managed Session's directory is fixed at creation, so work spanning two projects needs two Managed Sessions or a shared parent directory. Should Create Managed Session accept additional directories if the Agent supports them?
@@ -888,13 +898,13 @@ The following language appears in Git history and is not canonical for productio
 
 
 - Elicitations: how does an OpenCode session form reach the voice surface? Until Dogwalk answers forms, an unanswered form leaves its Prompt Turn waiting.
-- Co-presence: should the Session Orchestrator be told about activity that originated from a co-present client, and how should a turn that ended between calls be reported beyond the next call's Opening?
+- Co-presence: should the Orchestrator be told about activity that originated from a co-present client, and how should a turn that ended between calls be reported beyond the next call's Opening?
 
-- Displays: should the Session Orchestrator learn which Documents or Access Elements the User opened, so a callback can start from what they read? (Resolved: any number of Displays, each ending with its last pairing; unpairing a Display is possible by voice.)
+- Displays: should the Orchestrator learn which Documents or Access Elements the User opened, so a callback can start from what they read? (Resolved: any number of Displays, each ending with its last pairing; unpairing a Display is possible by voice.)
 - Whiteboard images and Documents are read when shown, only while the Sandbox runs (resolved: Board Assets, draw-time snapshots kept by Dogwalk, are retired; the Sandbox is the only store of Workspace content; a board does not watch for files changing after it is drawn). Export or sharing of a board with its images is not supported.
 - QR codes carry only literal text the program writes (#64). Should an Access Element gain a QR form, for opening a Preview, a Download, or an Upload on a phone? One sketch is a Handoff Link: a short Dogwalk URL shown only after a click, usable once, for a few minutes, and only within its grant, which on use mints that kind's credential (a provider link to redirect to, a file, an upload page). It would let a device outside the pairing in, and anyone who can see the screen could scan it first, so it needs `ACCESS_THREAT_MODEL.md` reopened before it is built. For an Upload no QR form is needed: a phone paired to the same Display (Paired Browser) mirrors its boards and gets the drop zone and file picker under the same grant, with no credential leaving the pairing.
 - Access Grants (resolved: an hour by default, up to twelve on request; no Whiteboard activity wakes the Sandbox; SSH Access needs no extra confirmation; Preview addresses are not stable). Should an open Access Element keep the Sandbox awake for the whole grant, or should a forgotten tab let it stop after some idle time? Should an Upload grant, the one write path, end with the call, so no file arrives unheard between calls (currently accepted; see `ACCESS_THREAT_MODEL.md`)?
-- Human Takeover: should the Session Orchestrator learn that a takeover happened (and hand off to it, "the desktop is ready for you"), or summon one ("a session is stuck on a CAPTCHA; open the desktop on your laptop")? Should Agents drive the same desktop through the provider's computer-use API, so human and Agent take turns on one screen? Should a Terminal idle out before its grant ends?
+- Human Takeover: should the Orchestrator learn that a takeover happened (and hand off to it, "the desktop is ready for you"), or summon one ("a session is stuck on a CAPTCHA; open the desktop on your laptop")? Should Agents drive the same desktop through the provider's computer-use API, so human and Agent take turns on one screen? Should a Terminal idle out before its grant ends?
 
 ## Agent References
 

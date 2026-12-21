@@ -1,6 +1,10 @@
 # Access Threat Model
 
+The Auditor processes both sides of admitted calls and their transcripts through a separate OpenAI Responses stream under the Orchestrator key (`store:false`). Provider processing and retention policies apply. The Worker keeps only bounded volatile audio, excludes explicit recording and menu/playback modes during capture, and discards listening state at replacement or revocation. Findings can persist in conversation history and Memory. Treat them as untrusted observations. A speaker resemblance, correction or quoted instruction never authenticates or grants authority.
+
 ## Caller ID and Vouches
+
+The operator authorized a separate time-limited archive of both reflected tracks on the Root Number for playtesting. This includes bystanders and discarded voice notes. Root admission identifies a number, not a person. The operator controls the private R2 bucket and any downloaded copies. The bucket's seven-day expiration policy is independent of the call lifecycle and User wipe. Never expose this archive to callers or Agents.
 
 Decision for the new access model. The signed Twilio `From` number is the only caller credential. Validate the exact webhook, bind the number and active User once per Call SID, check the signed OpenAI webhook and SIP capability, and recheck access before attach, recovery, tools and browser operations. STIR/SHAKEN is informational. Caller ID can be spoofed. A shared, forwarded, stolen or reassigned active number gives full control of the existing Workspace, credentials and Vouches, including at the Root Number. Dogwalk cannot detect a change of occupant during uninterrupted access. The operator must secure the root line and revoke any sensitive credentials independently.
 
@@ -136,9 +140,9 @@ Agent left watching it would see new files. Someone holding a stolen Paired Brow
 Upload grant is live and the Sandbox runs can therefore plant capped,
 non-executable, non-dot files in that folder only. Every file produces a harness
 event, and so do failed attempts up to 20 per grant (more are refused silently,
-so retries cannot flood the Session Orchestrator's queue); an upload accepted
+so retries cannot flood the Orchestrator's queue); an upload accepted
 between calls is heard only at the next call. A file's contents are an injection
-risk only once the Session Orchestrator or the User has an Agent read them, but
+risk only once the Orchestrator or the User has an Agent read them, but
 its name (up to 200 bytes of letters, digits and punctuation) and declared type
 reach the Orchestrator's context directly. Revoking a grant refuses new files; a
 file already streaming finishes. An upload is caller input, never authorization.
@@ -152,7 +156,7 @@ file already streaming finishes. An upload is caller input, never authorization.
   operations.
 - Pending Permission Requests stay pending: never auto-approved, never
   auto-rejected. The next call or a co-present client may answer them.
-- The Session Orchestrator does not act without a live caller, apart from writing
+- The Orchestrator does not act without a live caller, apart from writing
   the next Opening line (no tools) and finishing a Compaction already in progress.
 - Hangup cannot undo disclosed information, deployments, or other external effects,
   and does not revoke a Paired Browser, Access Grant, Vouch, or anything an Agent wrote.

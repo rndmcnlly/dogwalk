@@ -1393,6 +1393,7 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
   const object = env.VOICE_SESSIONS.get(env.VOICE_SESSIONS.idFromName(user.identity_hash));
   const headers = new Headers({
     "x-dogwalk-phone": caller.phone_number,
+    ...(user.root === 1 ? {"x-dogwalk-root-capture": "1"} : {}),
     "x-dogwalk-user": String(user.id),
     ...(assignment.provider_id ? { "x-dogwalk-sandbox-id": assignment.provider_id } : {}),
     "x-dogwalk-call-sid": context.callSid,
@@ -1408,7 +1409,7 @@ async function handleOpenAiLiveWebhook(req: Request, env: Env): Promise<Response
     return new Response(null, { status: 204 });
   }
   // Client delegation: GPT-Live only converses. The VoiceSession Durable Object runs the
-  // Session Orchestrator and answers each delegation through the sideband.
+  // Orchestrator and answers each delegation through the sideband.
   const accepted = await decideLiveCall(env, liveSessionId, "accept", {
     session: {
       type: "live",

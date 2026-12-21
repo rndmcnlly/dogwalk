@@ -18,7 +18,7 @@ When weighing a feature or architecture change, ask: does this make more capabil
 
 OpenAI is a temporary convenience for rapid development. Replace it as soon
 as a realistic alternative preserves the ordinary-telephone experience. This
-applies to both the Voice Frontend and the Session Orchestrator, and to
+applies to both the Voice Frontend and the Orchestrator, and to
 inference used by Agents. Preserve the ability to replace them independently.
 Speak in domain roles. Keep provider protocols, model IDs, prices and feature
 checks at adapter and configuration boundaries. Model selection should be a
@@ -31,7 +31,7 @@ or provider-hosted files. Keep local history sufficient to reconstruct a call.
 
 Code Mode: see `cf_worker/README.md`. Keep tool declarations stable within each model profile for prompt caching. Check all host requests at runtime; TypeScript only assists program generation. Run `npm run test:assistant` in `cf_worker/` before the integration suites. Build and deploy the private Worker before the voice service.
 
-Twilio PSTN calls pass Cloudflare access checks and reach OpenAI GPT-Live over secure SIP. A client-delegation sideband connects the Voice Frontend to the User-keyed Durable Object running the Session Orchestrator. For Agent work it connects on demand over HTTP and an event WebSocket to the Daytona-hosted Agent Gateway, which supervises the Sandbox's shared OpenCode service (`opencode serve --service`) and proxies its native API. Agent work lives in that service, so it outlives the connection, a deploy, and Durable Object eviction. `orchestrator_spike.py` is a text-only harness for judging Orchestrator behavior against a local `opencode serve`.
+Twilio PSTN calls pass Cloudflare access checks and reach OpenAI GPT-Live over secure SIP. A client-delegation sideband connects the Voice Frontend to the User-keyed Durable Object running the Orchestrator. For Agent work it connects on demand over HTTP and an event WebSocket to the Daytona-hosted Agent Gateway, which supervises the Sandbox's shared OpenCode service (`opencode serve --service`) and proxies its native API. Agent work lives in that service, so it outlives the connection, a deploy, and Durable Object eviction. `orchestrator_spike.py` is a text-only harness for judging Orchestrator behavior against a local `opencode serve`.
 
 Run `uv run --script cf_worker/smoke_test.py`, `uv run --script cf_worker/voice_session_test.py`, `uv run --script cf_worker/qr_code_test.py`, and `uv run --script sandbox_agent_gateway.py test`; run `npm run typecheck` from `cf_worker/`. `cf_worker/README.md` is the operational runbook and `PSTN_CLOUDFLARE.md` records the deployed architecture, and `ACCESS_THREAT_MODEL.md` records the access threat model and accepted risks (reopen it before connecting a new credential to Sandboxes or changing admission). To review a call or playtest, run `uv run --script playtest.py` and follow the `call-analysis` skill (`.agents/skills/call-analysis/SKILL.md`), which holds the review checklist and the rule for when a check moves into the CLI. Before tuning a timer or window that depends on how GPT-Live behaves, measure it with the `provider-probe` skill (`.agents/skills/provider-probe/SKILL.md`) and `delegation_probe.py`.
 

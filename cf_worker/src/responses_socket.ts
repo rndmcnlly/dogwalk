@@ -28,7 +28,16 @@ export class ResponsesSocket {
     return this.closed || (!!this.socket && this.socket.readyState !== WebSocket.OPEN);
   }
 
-  constructor(private url: string, private key: string) {}
+  // Ephemeral streams send only the new window and discard both input and
+  // output after each turn. A lost cursor requires a fresh listening context.
+  private url: string;
+  private key: string;
+  private ephemeral: boolean;
+  constructor(url: string, key: string, ephemeral = false) {
+    this.url = url;
+    this.key = key;
+    this.ephemeral = ephemeral;
+  }
 
   close(): void {
     this.closed = true;
@@ -87,7 +96,7 @@ export class ResponsesSocket {
       this.stage = "idle";
       if (!result.id || !Array.isArray(result.output) || (warm && result.output.length))
         throw new Error("Invalid Responses completion");
-      this.cursor = { id: result.id, prefix: prefix.concat(result.output),
+      this.cursor = { id: result.id, prefix: this.ephemeral ? [] : prefix.concat(result.output),
         activityChars: (continued ? cursor.activityChars : 0) + (activity?.length ?? 0) };
       return { result, continued, sent: input.length, rebuild, afterPrewarm: continued && !cursor.prefix.length };
     } catch (error) {

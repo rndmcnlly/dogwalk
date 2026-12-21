@@ -2,10 +2,10 @@
 # requires-python = ">=3.12"
 # dependencies = ["openai>=2", "python-dotenv"]
 # ///
-"""Session Orchestrator spike: a strong text model managing Agent Sessions.
+"""Orchestrator spike: a strong text model managing Agent Sessions.
 
 No voice. You (stdin) play the Voice Frontend: type loose handoffs the way
-GPT-Live would delegate them. The Session Orchestrator answers through two
+GPT-Live would delegate them. The Orchestrator answers through two
 lanes that mirror GPT-Live client delegation:
 
   brief  -> session.thinking.append    (context for the speaker, not spoken)
@@ -635,10 +635,10 @@ class FrontendPort:
         return {"accepted": True, "note": "Accepted by the frontend; not proof the User heard it."}
 
 
-# --- Session Orchestrator -----------------------------------------------------
+# --- Orchestrator -----------------------------------------------------
 
 ORCHESTRATOR_INSTRUCTIONS = """\
-You are the Session Orchestrator inside a voice-first coding environment. A separate realtime \
+You are the Orchestrator inside a voice-first coding environment. A separate realtime \
 Voice Frontend model talks with the User on the phone; you never speak to the User directly. \
 Together you present as one character. The Voice Frontend is good at conversation and weak at \
 engineering; you supply engineering judgment and you operate Managed Sessions, each wrapping one \

@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["websockets==15.0.1", "aiohttp==3.12.15"]
 # ///
-"""End-to-end local test of GPT-Live client delegation, the Session Orchestrator, and the Agent."""
+"""End-to-end local test of GPT-Live client delegation, the Orchestrator, and the Agent."""
 
 import asyncio
 import base64
@@ -862,7 +862,7 @@ ORCHESTRATOR_SCRIPT = [
     # Self-knowledge lists its reference files' headings; one section is read at a time.
     ("[handoff del-sk]", lambda ctx: [
         {**call("sk-load", "load_voice_agent_skill"), "arguments": json.dumps({"name": "platform-self-knowledge"})},
-        call("sk-read", "read_voice_agent_skill_reference", skill="platform-self-knowledge", file="DOMAIN.md", section="Session Orchestrator"),
+        call("sk-read", "read_voice_agent_skill_reference", skill="platform-self-knowledge", file="DOMAIN.md", section="Orchestrator"),
         call("sk-bad", "read_voice_agent_skill_reference", skill="platform-self-knowledge", file="DOMAIN.md", section="Orchestrator Internals"),
     ]),
 ]
@@ -914,7 +914,7 @@ STEP_IDS = [
 
 
 class OrchestratorMock(BaseHTTPRequestHandler):
-    """A scripted /v1/responses endpoint standing in for the Session Orchestrator model."""
+    """A scripted /v1/responses endpoint standing in for the Orchestrator model."""
 
     requests: list[tuple[dict[str, str], dict]] = []
     greeting_requests: list[dict] = []
@@ -1438,12 +1438,12 @@ async def run_protocol(identity: str) -> None:
         assert session["audio"]["output"]["voice"] == "marin", session["audio"]
         # Examples narrate a placeholder, never a plausible alias the voice might repeat.
         assert "<alias>" in frontend and not any(name in frontend for name in ("Cedar", "Biscuit", "Kappa", "Dozer")), frontend
-        assert "name only aliases the Session Orchestrator" in frontend
+        assert "name only aliases the Orchestrator" in frontend
         assert "An intention or estimate is not an action or a limit" in frontend
         assert "A failed step is not a failed turn" in frontend
         assert "Never mention a backend" in frontend
         # Delegated work is never claimed before the Orchestrator says a turn began.
-        assert "unless the Session Orchestrator told you a turn began for it" in frontend
+        assert "unless the Orchestrator told you a turn began for it" in frontend
         # Pairing is thinking work: the Voice Frontend hands off rather than standing by.
         delegated = frontend.split("Backend tools:", 1)[1].split("\n", 1)[0]
         assert "pairing a browser" in delegated and "paired screen" in delegated and "whiteboard" in delegated, delegated
@@ -2572,9 +2572,9 @@ async def run_protocol(identity: str) -> None:
         await mocks.send_live(delegation("del-sk", 1000))
         await wait_for(outputs_back("sk-load", "sk-read", "sk-bad"), 15)
         guidance = OrchestratorMock.tool_output("sk-load")["guidance"]
-        assert len(guidance) < 8000 and "## References" in guidance and "Session Orchestrator" in guidance, len(guidance)
+        assert len(guidance) < 8000 and "## References" in guidance and "Orchestrator" in guidance, len(guidance)
         section = OrchestratorMock.tool_output("sk-read")
-        assert section["ok"] is True and section["text"].startswith("### Session Orchestrator"), section
+        assert section["ok"] is True and section["text"].startswith("### Orchestrator"), section
         assert "### Memory" not in section["text"], section["text"][-200:]
         refused = OrchestratorMock.tool_output("sk-bad")
         assert refused["ok"] is False and "References list" in refused["error"], refused
@@ -2645,7 +2645,7 @@ async def run_protocol(identity: str) -> None:
             assert headers.get("authorization") == "Bearer local-orchestrator-token"
             assert payload["model"] == "gpt-6.2-sol" and payload["reasoning"]["effort"] == "low"
             assert payload["store"] is False and payload["parallel_tool_calls"] is True
-            assert "Session Orchestrator" in payload["instructions"]
+            assert "Orchestrator" in payload["instructions"]
             assert "The session model:" in payload["instructions"]
             assert "first-call-tour" in payload["instructions"]
             assert {tool["name"] for tool in payload["tools"]} >= {
