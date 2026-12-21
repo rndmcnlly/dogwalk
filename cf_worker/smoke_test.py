@@ -421,7 +421,8 @@ def run_tests(
             f"sandbox lifecycle: {DaytonaMock.last_create_payload}",
         )
         require(
-            DaytonaMock.last_create_payload.get("secrets") == ["DOGWALK_TEST_AGENT_SECRET"],
+            DaytonaMock.last_create_payload.get("secrets") == [
+                "DOGWALK_TEST_AGENT_SECRET", "DOGWALK_TAVILY_API_KEY", "DOGWALK_APIFY_TOKEN"],
             "Agent inference secret was not attached by name",
         )
         reads = DaytonaMock.detail_reads

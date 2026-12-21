@@ -7,6 +7,7 @@
  */
 
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import rootWebSecrets from "./root_web_secrets.json";
 import { ADMIN_HTML } from "./admin";
 import { OPERATOR_TIMING_HTML } from "./operator_timing";
 import { operatorCallContent } from "./operator_content";
@@ -380,9 +381,10 @@ async function ensureSandboxAssignment(env: Env, user: User): Promise<SandboxAss
   if (!env.DAYTONA_IMAGE) throw new Error("Daytona image is not configured");
   const name = `dogwalk-${hash.slice(0, 12)}-${crypto.randomUUID().slice(0, 8)}`;
   const secret = user.root ? env.DAYTONA_AGENT_SECRET : env.GUEST_AGENT_SECRET;
-  if (!user.root && (!secret || secret === env.DAYTONA_AGENT_SECRET)) throw new Error("Guest provisioning is disabled");
+  if (!user.root && (!secret || secret === env.DAYTONA_AGENT_SECRET || Object.hasOwn(rootWebSecrets, secret))) throw new Error("Guest provisioning is disabled");
+  const secrets = secret ? [secret, ...(user.root ? Object.keys(rootWebSecrets) : [])] : [];
   await trackCreate(env.DB, user.id, name);
-  const sandbox = await createSandbox({ ...env, DAYTONA_AGENT_SECRET: secret }, name, `identity-v1:${hash}`);
+  const sandbox = await createSandbox(env, name, `identity-v1:${hash}`, secrets);
   if (!await updateAssignment(env, user, sandbox, null)) {
     // A concurrent discovery may already have adopted this exact Sandbox.
     if ((await getAssignment(env, user))?.provider_id !== sandbox.id) {

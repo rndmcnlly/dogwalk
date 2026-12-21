@@ -134,6 +134,15 @@ and `/etc/profile.d/dogwalk.sh` (for shells) alias it to `OPENAI_API_KEY`. The W
 only the name. Daytona's egress proxy substitutes the value into HTTPS headers, so the
 Sandbox holds a `dtns_` placeholder; see `../SANDBOX_AGENT_GATEWAY.md`.
 
+Root Sandbox creation also mounts the two Daytona project secrets named in
+`src/root_web_secrets.json`. Set each with exactly its listed allowed domain.
+Deploy checks those domains. Agents use REST directly through Daytona. Use a
+dedicated Tavily key and a scoped Apify token (restricted execution, default
+run storages enabled, full-permission Actors disabled, Run only on approved
+Actors). Rotate expiring credentials under the same names. Existing Sandboxes
+need a separate mount update preserving inference and a fresh process environment.
+Guest provisioning only mounts the guest inference secret.
+
 If a sandbox is deleted directly in Daytona, D1 temporarily retains a stale
 provider ID. Daytona keeps answering for a deleted Sandbox, with status `deleted`,
 which the adapter reads as 404. On the next Sandbox activation that atomically clears the
@@ -334,7 +343,8 @@ Daytona; `agent_connected` resumes requests held during startup. The Root Number
 and Vouch graph need no migration.
 
 `npm run dev` serves both Workers. `deploy.py` publishes the private `dogwalk-walker`
-service before `dogwalk`. `TAVILY_API_KEY` is a secret on **dogwalk only**.
+service before `dogwalk`. `TAVILY_API_KEY` is a secret on **dogwalk only**,
+independent of the Root Sandbox's Daytona `DOGWALK_TAVILY_API_KEY`.
 Without it search and extraction return an unavailable error. Neither service
 requires a new database binding. Use `npm run test:assistant` plus the integration
 suites. Use `delegation_probe.py --only reference,note,chitchat` to check the

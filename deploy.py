@@ -90,9 +90,11 @@ def check_provider() -> None:
         image = daytona.images.get(config["DAYTONA_IMAGE"])
         root_secret = config["DAYTONA_AGENT_SECRET"]
         guest_secret = config.get("GUEST_AGENT_SECRET")
-        for name in {root_secret, guest_secret} - {None}:
-            if list(daytona.secrets.get(name).allowed_domains or []) != ["api.openai.com"]:
-                sys.exit(f"refusing to deploy: {name} must be restricted to api.openai.com")
+        hosts = json.loads((ROOT / "cf_worker/src/root_web_secrets.json").read_text())
+        hosts.update({root_secret: "api.openai.com", guest_secret: "api.openai.com"})
+        for name, host in hosts.items():
+            if list(daytona.secrets.get(name).allowed_domains or []) != [host]:
+                sys.exit(f"refusing to deploy: {name} must be restricted to {host}")
     except NotFoundError:
         sys.exit("refusing to deploy: image or required root or guest secret missing. See build_sandbox_image.py and "
                  "cf_worker/README.md.")
