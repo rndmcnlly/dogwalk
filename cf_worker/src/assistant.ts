@@ -1,4 +1,5 @@
 import { NOTE_PRELUDE, NOTE_TYPES } from "./notebook";
+import { SCRATCH_PRELUDE, SCRATCH_TYPES } from "./scratch";
 import { FILE_PRELUDE, FILE_TYPES } from "./walker_files";
 import { WEB_PRELUDE, WEB_TYPES } from "./walker_web";
 import { WATCH_PRELUDE, WATCH_TYPES } from "./walker_watches";
@@ -39,8 +40,8 @@ async function getSandbox() {
   } };
 }`
 
-export const ASSISTANT_TYPES = [NOTE_TYPES, WEB_TYPES, WATCH_TYPES, FILE_TYPES, SESSION_TYPES, TURN_TYPES].join("\n");
-export const ASSISTANT_PRELUDE = [NOTE_PRELUDE, WEB_PRELUDE, WATCH_PRELUDE, FILE_PRELUDE, SESSION_PRELUDE, TURN_PRELUDE].join("\n");
+export const ASSISTANT_TYPES = [NOTE_TYPES, WEB_TYPES, WATCH_TYPES, FILE_TYPES, SESSION_TYPES, TURN_TYPES, SCRATCH_TYPES].join("\n");
+export const ASSISTANT_PRELUDE = [NOTE_PRELUDE, WEB_PRELUDE, WATCH_PRELUDE, FILE_PRELUDE, SESSION_PRELUDE, TURN_PRELUDE, SCRATCH_PRELUDE].join("\n");
 
 export const ASSISTANT_TOOL = {
   type: "function", name: "execute",

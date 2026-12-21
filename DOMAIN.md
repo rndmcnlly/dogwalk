@@ -153,6 +153,8 @@ The Session Orchestrator can write a short TypeScript program against a bounded 
 
 Prefer direct assistance when the User participates in the inquiry. Delegate independent assignments, work requiring arbitrary software and sustained investigation. A Sandbox operation (for instance transferring a recording) does not itself constitute an Assignment.
 
+**Scratch storage** holds explicit JSON values between Code Mode executions without waking a Sandbox. `sessionStorage` belongs to one Voice Call, including recovered voice connections. `localStorage` belongs to the User across Voice Calls, survives Compaction and Sandbox replacement, and is erased when the User is forgotten. Use it for computational data the User wants to keep. The Notebook holds deliberate text Notes. Neither store schedules work.
+
 ### Notebook
 
 **Context:** Voice Interaction
