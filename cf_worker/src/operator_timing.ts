@@ -242,7 +242,7 @@ function compact(all,forContent=false) {
 function draw() {
   const all = Array.from(events.values()).filter(e => Number.isFinite(e.t)).sort((a,b) => a.t-b.t || a.id-b.id);
   const rows = compact(all), end = Math.min(rows.length, pageEnd), start = Math.max(0,end-LIMIT), visible = rows.slice(start,end);
-  const lanes = [{id:'voice',title:'Voice Frontend',sub:'Provider sideband observations'}, {id:'reasoning',title:'Reasoning API',sub:'Worker-measured request spans'}, {id:'orchestrator',title:'Session Orchestrator',sub:'Worker control logic + tools'}, {id:'transport',title:'Dogwalk transport',sub:'Agent boundary: one Agent Connection can host multiple sessions'}];
+  const lanes = [{id:'voice',title:'Voice Frontend',sub:'Provider sideband observations'}, {id:'reasoning',title:'Reasoning API',sub:'Worker-measured request spans'}, {id:'orchestrator',title:'Orchestrator',sub:'Worker control logic + tools'}, {id:'transport',title:'Dogwalk transport',sub:'Agent boundary: one Agent Connection can host multiple sessions'}];
   const laneIds = new Set(lanes.map(l => l.id));
   const addLane = (id,title,sub) => { if (!laneIds.has(id)) { laneIds.add(id); lanes.push({id,title,sub}); } };
   const aliases = new Map(), retained = new Map();

@@ -19,7 +19,7 @@ Phone
   -> Twilio PSTN and deterministic access TwiML
   -> OpenAI GPT-Live over secure SIP (Voice Frontend: speech, no tools)
        -> sideband WebSocket to User-keyed VoiceSession Durable Object
-            -> Session Orchestrator (Responses API tool loop, gpt-6.2-sol by default, low reasoning effort)
+            -> Orchestrator (Responses API tool loop, gpt-6.2-sol by default, low reasoning effort)
             -> Code Mode: private Worker, Notebook and personal files, history, web and Watches
             -> on demand: HTTP (/api/*) and an event WebSocket (/events) through Daytona preview proxy
             -> sandbox_agent_gateway.py
@@ -54,21 +54,21 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
 
 ### VoiceSession Durable Object
 
-- Owns the GPT-Live sideband and ACP WebSockets, but no telephone audio. The
+- Owns the GPT-Live sideband and ACP WebSockets, including reflected copies of both voices for the Auditor. The
   Agent Connection is established in the background with retries; a call talks
   while it is pending and survives losing it.
 - Speaks a deterministic Opening and runs the keypad conventions and the in-call
   System Menu (restart and recovery only) without a model.
-- Allocates a fresh spoken number-word-word Pairing Code on request, wakes the Session Orchestrator when a browser claims it so the caller can accept it by voice, and
+- Allocates a fresh spoken number-word-word Pairing Code on request, wakes the Orchestrator when a browser claims it so the caller can accept it by voice, and
   serves Paired Browsers (whiteboard-only, several named Displays) over hibernatable WebSockets.
-- Runs the Session Orchestrator: answers each GPT-Live client delegation from
+- Runs the Orchestrator: answers each GPT-Live client delegation from
   the call transcript, with neutral Managed Session and Prompt Turn tools, and
   persists its context across calls. It prewarms shared instructions and tools
   during admission, then uses a Responses WebSocket with local replay and
   `store: false`. The alarm sends cumulative call cost and elapsed time to
   the Voice Frontend at 15, 30, 45 and 55 minutes, with a five-minute warning
   at the last notice. Live media attachments are separate from persisted context.
-- Sends requested images and PDFs to the Session Orchestrator for direct discussion.
+- Sends requested images and PDFs to the Orchestrator for direct discussion.
   Selecting GPT-6.3 Astra also enables direct audio and Workspace video inspection
   with client-side video reads using FFmpeg in that Sandbox. The User needs only the telephone.
 - Multiplexes multiple ACP Sessions over one Agent Connection.

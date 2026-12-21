@@ -47,7 +47,7 @@ test("Responses profiles select supported tools and preserve the prewarmed prefi
   assert(body.include.includes("reasoning.encrypted_content"));
   assert(!("instructions" in body));
   assert.equal(body.input[0].role, "developer");
-  assert.match(body.input[0].content[0].text, /Session Orchestrator/);
+  assert.match(body.input[0].content[0].text, /Orchestrator/);
   assert.equal(body.input[0].content[0].prompt_cache_breakpoint.mode, "explicit");
   const warm = worker.orchestratorRequestBody([], {prompt_cache_options:{prewarm:true}});
   assert.equal(warm.prompt_cache_options.prewarm, true);
@@ -81,7 +81,7 @@ test("Responses profiles select supported tools and preserve the prewarmed prefi
   assert.equal(writer.input.at(-1).content, "write");
   assert.equal(writer.input.at(-2).content[0].text, "turn 5");
 });
-const methods = ["pairRequest", "resolvePairingClaim", "cleanupVoice", "endPairingTimers", "grantAccess", "workspacePath", "revokeNumber"].map((name) => {
+const methods = ["pairRequest", "resolvePairingClaim", "cleanupVoice", "endPairingTimers", "grantAccess", "workspacePath", "revokeNumber", "stopAuditor"].map((name) => {
   const start = source.search(new RegExp("  private (?:async )?" + name + "\\("));
   const end = source.indexOf("\n  private ", start + 1);
   assert.ok(start >= 0 && end > start, name);

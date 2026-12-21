@@ -40,7 +40,7 @@ Keys page (monthly spend per key) say what costs what (issue #57):
 | Key | Holder | Carries |
 |---|---|---|
 | `dogwalk-voice-frontend` | Worker secret `OPENAI_API_KEY` | GPT-Live accept, sideband, hangup |
-| `dogwalk-orchestrator` | Worker secret `ORCHESTRATOR_API_KEY` | Session Orchestrator, Memory writer, next-call greeting |
+| `dogwalk-orchestrator` | Worker secret `ORCHESTRATOR_API_KEY` | Orchestrator, Memory writer, next-call greeting |
 | `dogwalk-sandbox-agents` | Daytona project secret `DOGWALK_OPENAI_API_KEY` | Root Sandbox only |
 | `dogwalk-dev-laptop` | `OPENAI_API_KEY` in the repository-root `.env` | `delegation_probe.py`, `orchestrator_spike.py` |
 
@@ -441,12 +441,47 @@ the Agent Connection and persisted Managed Session projection; it attaches one
 GPT-Live sideband WebSocket. Ending the call detaches that sideband but does not
 cancel active Prompt Turns or close ACP Sessions.
 
-The Voice Agent is two components (see `../DOMAIN.md`). The Voice Frontend is
+The Voice Agent has three components (see `../DOMAIN.md`). The Voice Frontend is
 `gpt-live-1.2` under client delegation: it converses, has no tools, and raises a
 delegation (a Handoff) when the caller asks about work. It uses the provider's
 default speech eagerness (`medium`). Both 1.2 and 1.1 use the same
 [plain-language delegation policy](https://developers.openai.com/api/docs/guides/live-prompting).
-The Session Orchestrator
+The Auditor (`src/auditor.ts`) listens independently on a separate Responses
+WebSocket using the Orchestrator credential. `AUDITOR_MODEL` selects an
+audio-capable catalog entry; remove it to disable listening. Custom
+Orchestrator hosts disable the Auditor. The production setting applies to all
+admitted calls. It receives a narrowband mono mix of reflected caller and
+assistant audio with provisional transcript deltas. Output uses its media
+offsets anchored to receipt time; input has no media timestamps. This cannot establish
+handset playout. Recording, fixture and keypad menu intervals are excluded.
+
+Active windows run at 30 seconds, accelerated at a Handoff or recognized
+correction, at least 10 seconds between starts. Silence defers routine work.
+One review runs at a time. Hangup drains the tail without waking; replacement
+or revocation cancels. A stalled review may lose older pending frames (45 s
+buffer). A separate, ephemeral provider cursor holds up to 18 minutes of
+history. On rollover or reconnect seed the next review with bounded private
+notes and up to six seconds from the previous mix. Fresh legs start clean.
+The Auditor saves no audio in storage or timing logs. `auditor.review` reports dropped frames, seconds, latency,
+usage, continuation and cost (`orchestrator` spend, `purpose: auditor`).
+`auditor.finding` records disposition; read the actual `auditor_finding` in
+retained context. `auditor.failed` indicates a missed review. Check these
+on a short call after rollout. See `../auditory_probe.py` for paid codec
+and duration probes; the measured limit was 23:18 across all audio items.
+
+**Temporary Root playtests.** Separately, `ROOT_CAPTURE_UNTIL` sets a UTC
+cutoff for archiving the Root Number's two complete reflected tracks (including
+explicit recordings, discarded takes, menu and playback intervals as reflected).
+Remove the variable to stop. `PLAYTEST_AUDIO` is a private R2 bucket on the
+operator's account, with a seven-day expiration rule. No Worker read route.
+List objects with `cf r2 objects list --bucket-name dogwalk-auditor-playtests
+--profile personal` and retrieve through the authenticated R2 API. Keys start
+with the Call SID, then attach time and a random ID, then numbered JSONL chunks.
+Each row has role, receivedMs, pcm (base64 mono PCM16LE, 24 kHz) and available
+media offsets. Reconnect replay may overlap. Inspect `playtest.capture.failed`
+and sequence gaps for lost chunks. Keep downloads outside the repository.
+
+The Orchestrator
 runs inside the Durable Object as a Responses API tool loop on
 `ORCHESTRATOR_MODEL` (default `gpt-6.2-sol`, `low` reasoning effort). It reads the
 call transcript up to each delegation's offset (each transcript delta once, with
@@ -518,7 +553,7 @@ Run `node --test cf_worker/current_activity_test.mjs` from the repo root for
 the event replays. `run_fast_feedback` in `voice_session_test.py` counts
 Responses requests and gateway reads using local mocks.
 
-### Selecting the Session Orchestrator
+### Selecting the Orchestrator
 
 The catalog default is GPT-6.2 Sol. To override it, set `ORCHESTRATOR_MODEL`
 in `wrangler.toml` and redeploy. The Worker and
@@ -1024,7 +1059,7 @@ parent-leg relationships, timestamps/provenance/precision, status, request path
 without its query string, response status, and request duration. They never
 retain raw forms, phone-number parameters, TwiML/response bodies, or signed SIP
 URLs. Retries deduplicate on a durable fingerprint. Provider logs enrich Call
-Activity only, never the lifecycle controller or the Session Orchestrator.
+Activity only, never the lifecycle controller or the Orchestrator.
 
 Apply the idempotent `provider_timing.sql` schema addition remotely before deploying
 this version; fresh local databases include it in `schema.sql`. Existing historical calls with

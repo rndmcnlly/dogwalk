@@ -9,7 +9,7 @@ export interface Env {
   DOGWALK_IDENTITY_SECRET: string;
   // One OpenAI key per component (issue #57), so the Platform's per-key usage separates them:
   // OPENAI_API_KEY is dogwalk-voice-frontend (GPT-Live), ORCHESTRATOR_API_KEY is
-  // dogwalk-orchestrator (Session Orchestrator, Memory writer, next-call greeting).
+  // dogwalk-orchestrator (Orchestrator, Memory writer, next-call greeting).
   OPENAI_API_KEY: string;
   // Mirrors the OpenAI Dogwalk project's hard monthly limit, for the spend ledger (spend.ts).
   DOGWALK_MONTHLY_BUDGET_USD?: string;
@@ -26,6 +26,9 @@ export interface Env {
   OPENAI_WEBHOOK_SECRET: string;
   OPENAI_LIVE_MODEL?: string;
   ORCHESTRATOR_MODEL?: string;
+  AUDITOR_MODEL?: string;
+  PLAYTEST_AUDIO?: R2Bucket;
+  ROOT_CAPTURE_UNTIL?: string;
   ORCHESTRATOR_PRICE_MODEL?: string;
   ORCHESTRATOR_API_BASE?: string;
   ORCHESTRATOR_API_KEY: string;
