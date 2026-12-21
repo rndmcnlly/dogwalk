@@ -42,6 +42,8 @@ Keep `playtest.py` small; this skill carries the checklist as prose.
 
 ## Checklist (what to look for, and why)
 
+- **Code Mode calculations and scratch storage:** check `execute` inputs and joined outputs for actual computation, especially when the Voice Agent suggests a calculator. Did it verify boundary cases without waking the Sandbox? Distinguish fresh variables, `sessionStorage` across executions in one telephone call (including reconnects), and `localStorage` across calls at the User's request. For stopwatch results compare server execution times, allowing for speech and processing delay. Verify writes independently of later errors. Mask private values.
+
 - **Arc and outcomes:** what the caller wanted, what got done. Verify claims against tool outputs and `turn_stopped` agent messages; "done" spoken is not done.
 - **Frontend vs Orchestrator split:** handoffs that should have happened; handoffs with no `say` (stats shows `none`); the Frontend claiming results before a turn began; aliases the Frontend invented instead of naming given ones. Several caller utterances merged into one transcript entry suggest the Frontend never responded between them.
 - **Latency:** handoff to first `say` (stats), model p50 and max; long silences in the transcript.

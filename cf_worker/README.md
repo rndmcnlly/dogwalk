@@ -349,6 +349,31 @@ operation. The scheduler fuel check in `build_walker.mjs` depends on the pinned
 VM version; review it when upgrading. Script variables last one invocation.
 Runtime failure can follow successful effects; inspect before repeating.
 
+Use `execute` to check arithmetic directly. For a stopwatch, run
+`return sessionStorage.set("start", Date.now())`, then in a later execution:
+
+```ts
+const start = sessionStorage.get("start");
+if (typeof start !== "number") throw Error("Start the stopwatch first");
+const seconds = (Date.now() - start) / 1000;
+return seconds;
+```
+
+This measures server execution times, including conversation and processing delays.
+For a result the caller asks to keep across calls, use `localStorage.set("lastLap", seconds)`
+before returning. Both stores support `keys()`, `get(key)`, `set(key, value)` and
+`remove(key)` without waking the Sandbox. Missing keys return `undefined`;
+`null` is a storable value. Each scope holds 32 nonblank keys (64 characters
+each), up to 16 KiB of encoded entries in total. Use plain JSON values up to
+16 levels deep. Store dates as numbers or ISO strings. Each User has a separate Durable Object.
+`sessionStorage` is scoped to the telephone call ID across voice reconnects; the
+terminal callback deletes matching state. A durable alarm retries cleanup
+after the one-hour call limit plus 30 seconds if the callback failed or never
+arrived. Even a missed callback cannot expose data to another call.
+User erasure clears both stores. Stored values are private:
+keep reads separate from public web requests and Sandbox exports. Like other
+Code Mode inputs and results, values may appear in retained conversation history.
+
 - Notes: 256 per User, up to 16,000 characters each. `history.calls()` lists
   up to ten retained voice sessions; `history.read` pages through transcript
   entries. The Notebook survives Compaction and Sandbox replacement.

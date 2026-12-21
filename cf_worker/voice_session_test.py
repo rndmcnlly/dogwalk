@@ -659,14 +659,27 @@ ORCHESTRATOR_SCRIPT = [
     # Through the real service binding, before anything needs a Sandbox.
     ("call_started", lambda ctx: [call("wrong-type", "execute", source="""
         notebook.create("Never saved", "must not run")
+        sessionStorage.set("never", 1)
         return (await getSandbox()).sessions.get(42)
     """)]),
+    ("call_started", lambda ctx: [call("start-clock", "execute", source="""
+        sessionStorage.set("start", Date.now())
+        return sessionStorage.keys()
+    """)]),
+    ("call_started", lambda ctx: [call("private-clock", "execute", source="""
+        const start = sessionStorage.get("start")
+        return web.search(String(start))
+    """)]),
     ("call_started", lambda ctx: [call("native", "execute", source="""
+        const start = sessionStorage.get("start")
+        if (typeof start !== "number") throw Error("Missing start")
+        const elapsed = Date.now() - start
+        localStorage.set("laps", [elapsed, Math.floor(Math.sqrt(150))])
         const note: Note = notebook.create("Question", "Check the original paper")
         const edited = notebook.edit(note.id, note.revision, note.title, note.text + " tomorrow")
         const watch = watches.after("reading", 180)
         return [notebook.search().map(n => n.text), watches.cancel(watch.name),
-                history.calls().length, sessions.list().length, web.current(), files.list().length]
+                history.calls().length, sessions.list().length, web.current(), files.list().length, elapsed]
     """)]),
     # The first session operation activates the Sandbox and fails fast while the Agent starts.
     ("call_started", lambda ctx: [
@@ -770,7 +783,8 @@ ORCHESTRATOR_SCRIPT = [
     ('"key":"6"', lambda ctx: [call("recall", "execute", source="""
         const [previous] = history.calls()
         return [notebook.search("question")[0]?.revision, history.search("tiny verified").length,
-                previous && history.read(previous.ended).some(e => e.role === "caller")]
+                previous && history.read(previous.ended).some(e => e.role === "caller"),
+                sessionStorage.keys(), localStorage.get("laps"), sessionStorage.set("split", 42)]
     """)]),
     ('"key":"6"', lambda ctx: [call("record-note", "start_recording", max_seconds=10)]),
     ("[harness event] recording_saved:", lambda ctx: [
@@ -840,7 +854,10 @@ ORCHESTRATOR_SCRIPT = [
     ("[handoff del-pair-disconnect]", lambda ctx: [call("dc-pair", "pair_browser")]),
     ("[handoff del-pair-disconnect]", lambda ctx: [call("dc-say", "say", text=f"Pairing code {tool_result(ctx, 'dc-pair')['code']}", delegation_id="del-pair-disconnect")]),
     # The reconnected call cannot accept the claim the disconnect expired.
-    ("[handoff del-pair-late]", lambda ctx: [call("dl-accept", "accept_browser")]),
+    ("[handoff del-pair-late]", lambda ctx: [
+        call("recovered-split", "execute", source='return sessionStorage.get("split")'),
+        call("dl-accept", "accept_browser"),
+    ]),
 
     # Self-knowledge lists its reference files' headings; one section is read at a time.
     ("[handoff del-sk]", lambda ctx: [
@@ -880,7 +897,7 @@ ACCESS_PROGRAM = (
     'notes = Document("REPORT.md", "Read it here")\nup = Upload("talk-slides", "Drop the slides here")'
 )
 STEP_IDS = [
-    "wrong-type", "native",
+    "wrong-type", "start-clock", "private-clock", "native",
     "fast", "fast-status", "turn-recall",
     "cs-brief", "cs-create", "cs-list", "dr-brief", "h1-brief", "h1-create", "h1-begin", "h1-say-url", "h1-say",
     "ts-say", "h2-inspect", "h2-unfollow", "h2-say", "f-begin", "f-inspect", "o-begin", "o-inspect",
@@ -891,7 +908,7 @@ STEP_IDS = [
     "x-cancel", "x-close", "x-inspect", "k7-say", "v1-read", "v2-set", "v2-list", "v3-read", "v4-remove", "k8-pair", "pu-say", "pu-early", "pu-pair", "pc-say", "pc-accept", "k4-state", "k5-board", "k5-checks", "cc-long", "cc-memory", "kA-evict-1", "kA-evict-2", "kA-evict-3", "kA-evict-4", "kA-evict-5",
     "wb-pair", "wb-say", "wb-accept", "wb-unnamed", "wb-ghost", "wb-slides", "wm-pair", "wm-say", "wm-accept", "we-rename", "we-preview", "we-say",
     "k9-access", "k9-state", "kB-revoke", "kB-state", "we-unpair", "we-state", "we-say2",
-    "k8-say", "pu-code-say", "rf-pair", "rf-say", "rf-refuse", "dc-pair", "dc-say", "dl-accept",
+    "k8-say", "pu-code-say", "rf-pair", "rf-say", "rf-refuse", "dc-pair", "dc-say", "recovered-split", "dl-accept",
     "sk-load", "sk-read", "sk-bad", "record-note", "replay-note", "recall",
 ]
 
@@ -1453,7 +1470,11 @@ async def run_protocol(identity: str) -> None:
         bad = OrchestratorMock.tool_output("wrong-type")
         assert not bad["ok"] and bad["error"]["kind"] == "TypeScript", bad
         native = OrchestratorMock.tool_output("native")
-        assert native == {"ok": True, "value": [["Check the original paper tomorrow"], True, 0, 0, None, 0]}, native
+        assert OrchestratorMock.tool_output("start-clock") == {"ok": True, "value": ["start"]}
+        private = OrchestratorMock.tool_output("private-clock")
+        assert not private["ok"] and "private reads" in private["error"]["message"], private
+        assert native["ok"] and native["value"][:-1] == [["Check the original paper tomorrow"], True, 0, 0, None, 0], native
+        assert native["value"][-1] >= 0, native
         assert OrchestratorMock.after_native == (0, 0, 0, 0)
         assert DaytonaMock.searches == 1 and DaytonaMock.preview_reads == 1
         await next_matching(mocks.live_messages, appended("thinking", READY_BRIEF))
@@ -1895,6 +1916,7 @@ async def run_protocol(identity: str) -> None:
         await wait_for(outputs_back("record-note"), 15)
         recall = OrchestratorMock.tool_output("recall")
         assert recall["ok"] and recall["value"][0] == 2 and recall["value"][1] >= 1 and recall["value"][2], recall
+        assert recall["value"][3:] == [[], [OrchestratorMock.tool_output("native")["value"][-1], 12], True], recall
         assert OrchestratorMock.tool_output("record-note")["ok"]
         pcm = base64.b64encode(b"\x10\x10\xf0\xef" * 12000).decode()
         for _ in range(6):
@@ -2523,6 +2545,7 @@ async def run_protocol(identity: str) -> None:
         await mocks.send_live(transcript("input", "Yes, pair that browser.", 2000, 2800))
         await mocks.send_live(delegation("del-pair-late", 2850))
         await wait_for(outputs_back("dl-accept"), 15)
+        assert OrchestratorMock.tool_output("recovered-split") == {"ok": True, "value": 42}
         late = OrchestratorMock.tool_output("dl-accept")
         assert late["ok"] is False and "no browser is waiting to pair" in late["error"], late
         assert (await asyncio.to_thread(pair_http, "GET", "/pair/claim/status", None, pending_ticket))[1] == {"state": "expired"}, "a reconnected call cannot approve the old claim"

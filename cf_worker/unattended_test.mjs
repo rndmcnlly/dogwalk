@@ -5,6 +5,7 @@ import {DatabaseSync} from "node:sqlite";
 import vm from "node:vm";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SESSION_SCRATCH, clearSessionStorage } from "./src/scratch.ts";
 
 const source = readFileSync(new URL("src/voice_session.ts", import.meta.url), "utf8");
 const methods = ["maintainSandbox", "scheduleAlarm", "alarm", "sendCallNotice", "runningTurns", "currentAssignment", "protectWork", "persistSessions"].map(name => {
@@ -18,7 +19,7 @@ function setup() {
   let now = 1_800_000_000_000, alarm = 0;
   const calls = {idle:0, lifetime:0, connect:0, check:0};
   const session = vm.runInNewContext(script, {
-    Date:{now:()=>now}, KEEPALIVE_MS:30_000, console, browserExpiresAt:()=>0,
+    Date:{now:()=>now}, KEEPALIVE_MS:30_000, SESSION_SCRATCH, clearSessionStorage, console, browserExpiresAt:()=>0,
     resetIdleTimer:async () => calls.idle++, renewRunLimit:async () => calls.lifetime++,
     getSandbox:async () => ({status:session.providerState ?? "running"}),
   });
@@ -50,6 +51,30 @@ function setup() {
     now=end;
   }};
 }
+
+test("a missed hangup leaves a durable scratch deadline, retried on deletion failure", async()=>{
+  const h=setup();
+  h.session.sessions.clear();
+  const storage=h.session.state.storage;
+  const expiresAt=1_800_000_000_000+minute;
+  let saved={callSid:"old",entries:[["lap",3]],expiresAt}, attempts=0;
+  storage.get=async key=>key===SESSION_SCRATCH ? saved : undefined;
+  storage.transaction=async run=>run(storage);
+  storage.delete=async key=>{
+    assert.equal(key,SESSION_SCRATCH);
+    if (++attempts===1) throw Error("transient failure");
+    saved=undefined;
+  };
+  let flushes=0;
+  h.session.flushAccessRevocations=async()=>{flushes++};
+  await h.advance(1);
+  assert.equal(flushes,1,"scratch cleanup failure must not delay access revocation");
+  assert.equal(h.alarm(),expiresAt+30_000);
+  await h.advance(1);
+  assert.equal(attempts,2);
+  assert.equal(saved,undefined);
+  assert.equal(h.alarm(),0);
+});
 
 test("silent work crosses idle and wall-clock deadlines, then stops renewing", async()=>{
   const h=setup();
