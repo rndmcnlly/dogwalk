@@ -5,7 +5,10 @@ import { clearSessionStorage, scratch, SCRATCH_PRELUDE } from "./src/scratch.ts"
 
 function fixture() {
   const rows = new Map<string, unknown>();
+  let alarm: number | null = null;
   const tx = {
+    getAlarm: async () => alarm,
+    setAlarm: async (time: number) => { alarm = time; },
     get: async (key: string) => structuredClone(rows.get(key)),
     put: async (key: string, value: unknown) => rows.set(key, structuredClone(value)),
     delete: async (key: string) => rows.delete(key),
@@ -14,9 +17,20 @@ function fixture() {
     get: tx.get,
     transaction: async (run: (t: typeof tx) => Promise<unknown>) => run(tx),
   } as unknown as DurableObjectStorage;
-  const call = (sid: string, op: string, ...args: unknown[]) => scratch(storage, sid, op, args, () => {});
-  return { storage, rows, call };
+  const call = (sid: string, op: string, ...args: unknown[]) => scratch(storage, sid, op, args, () => {}, 500);
+  return { storage, rows, call, tx };
 }
+
+test("session writes arm fallback cleanup without postponing an earlier alarm", async () => {
+  const { call, tx } = fixture();
+  await call("a", "localStorage.set", "data", 1);
+  assert.equal(await tx.getAlarm(), null);
+  await call("a", "sessionStorage.set", "data", 1);
+  assert.equal(await tx.getAlarm(), 500);
+  await tx.setAlarm(100);
+  await call("a", "sessionStorage.set", "data", 2);
+  assert.equal(await tx.getAlarm(), 100);
+});
 
 test("reconnect, new call, late hangup and final hangup", async () => {
   const { storage, rows, call } = fixture();
@@ -51,7 +65,7 @@ test("host enforces validation, quotas and revoked writes", async () => {
   await assert.rejects(local("set", "extra", true), /32 keys/);
   await local("set", "0", 42);
   for (const [op, args] of [["set", ["0", 1]], ["remove", ["0"]]] as const) {
-    await assert.rejects(scratch(storage, "a", `localStorage.${op}`, [...args], () => { throw Error("revoked"); }), /revoked/);
+    await assert.rejects(scratch(storage, "a", `localStorage.${op}`, [...args], () => { throw Error("revoked"); }, 500), /revoked/);
     assert.equal(await local("get", "0"), 42);
   }
 });

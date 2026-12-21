@@ -1,7 +1,7 @@
 import type { Env } from "./types";
 import { ASSISTANT_PRELUDE, ASSISTANT_TOOL, ASSISTANT_TYPES } from "./assistant";
 import { field, personal } from "./notebook";
-import { clearSessionStorage, scratch } from "./scratch";
+import { clearSessionStorage, scratch, SESSION_SCRATCH, type SessionScratch } from "./scratch";
 import { WalkerWeb } from "./walker_web";
 import { runWalker } from "./walker_runtime";
 import { checkText, IMPORT_LIMIT, LIST_SCRIPT, PersonalFiles, TEXT_LIMIT, transferName, transferScript } from "./walker_files";
@@ -1121,6 +1121,8 @@ export class VoiceSession {
     if (this.forgotten || this.forgetting) return;
     try {
       await this.sendCallNotice().catch(() => console.warn("Call notice unavailable"));
+      const saved = await this.state.storage.get<SessionScratch>(SESSION_SCRATCH);
+      if (saved && saved.expiresAt <= Date.now()) await clearSessionStorage(this.state.storage, saved.callSid);
       await this.maintainSandbox().catch(() => console.warn("Sandbox keepalive check failed"));
       if (this.liveAttached && this.agentConnected() && !this.revoked) {
         for (const session of this.permissionRetries.keys()) await this.retryPermissions(session);
@@ -1268,6 +1270,8 @@ export class VoiceSession {
     const browsers = await this.state.storage.get<PairedBrowser[]>("paired_browsers") ?? [];
     const pending = await this.state.storage.get<AccessRevocation[]>("access_revocations") ?? [];
     const deadlines = browsers.map(browserExpiresAt);
+    const saved = await this.state.storage.get<SessionScratch>(SESSION_SCRATCH);
+    if (saved) deadlines.push(saved.expiresAt > now ? saved.expiresAt : now + KEEPALIVE_MS);
     if (this.liveAttached && this.callStartedAt) {
       const next = CALL_NOTICE_MINUTES.find(m => m > this.lastNoticeMinute);
       if (next && now < (this.callStartedAt + CALL_LIMIT_SECONDS) * 1000) {
@@ -4215,7 +4219,8 @@ export class VoiceSession {
       if (op.startsWith("sessionStorage.") || op.startsWith("localStorage.")) {
         if (!callSid) throw Error("Storage requires a live call");
         readPersonalText = true;
-        return scratch(this.state.storage, callSid, op, args, write);
+        const started = this.callStartedAt * 1000 || Date.now();
+        return scratch(this.state.storage, callSid, op, args, write, started + CALL_LIMIT_SECONDS * 1000 + KEEPALIVE_MS);
       }
       if (op.startsWith("turns.") || op === "sessions.local") {
         readPersonalText = true;

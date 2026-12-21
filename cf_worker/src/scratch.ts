@@ -45,10 +45,11 @@ function __scratch(name) {
 const sessionStorage = __scratch("sessionStorage");
 const localStorage = __scratch("localStorage");`;
 
-const SESSION = "scratch:session";
+export const SESSION_SCRATCH = "scratch:session";
 const LOCAL = "scratch:local";
 // Entry pairs keep every storage key, including "__proto__", out of property lookup.
-interface Store { callSid?: string; entries: [string, unknown][] }
+interface Store { entries: [string, unknown][] }
+export interface SessionScratch extends Store { callSid: string; expiresAt: number }
 
 function validate(value: unknown, depth = 0): void {
   if (value === null || typeof value === "boolean" || typeof value === "string") return;
@@ -67,15 +68,15 @@ function validate(value: unknown, depth = 0): void {
 }
 
 export async function scratch(storage: DurableObjectStorage, callSid: string, op: string,
-  args: unknown[], checkWrite: () => void): Promise<unknown> {
+  args: unknown[], checkWrite: () => void, expiresAt: number): Promise<unknown> {
   const match = /^(sessionStorage|localStorage)\.(get|set|remove|keys)$/.exec(op);
   if (!match) throw Error("Unknown storage operation");
   const [, scope, method] = match;
   const session = scope === "sessionStorage";
   if (session && !callSid) throw Error("Session storage requires a Voice Call");
-  const slot = session ? SESSION : LOCAL;
+  const slot = session ? SESSION_SCRATCH : LOCAL;
   if (args.length !== (method === "keys" ? 0 : method === "set" ? 2 : 1)) throw Error("Invalid storage arguments");
-  const read = (store?: Store) => new Map(!session || store?.callSid === callSid ? store?.entries : []);
+  const read = (store?: Store) => new Map(!session || (store && "callSid" in store && store.callSid === callSid) ? store?.entries : []);
   if (method === "keys") return [...read(await storage.get<Store>(slot)).keys()];
   const [key, value] = args;
   if (typeof key !== "string" || !key.trim() || key.length > MAX_KEY)
@@ -93,16 +94,22 @@ export async function scratch(storage: DurableObjectStorage, callSid: string, op
     const entries = [...data];
     if (new TextEncoder().encode(JSON.stringify(entries)).length > MAX_BYTES)
       throw Error(`Storage full (${MAX_BYTES} bytes)`);
+    // Arm the fallback in the write transaction, before a terminal callback
+    // can be lost. Preserve any earlier keepalive or access deadline.
+    if (session && data.size) {
+      const alarm = await tx.getAlarm();
+      if (alarm === null || alarm > expiresAt) await tx.setAlarm(expiresAt);
+    }
     checkWrite();
     if (!data.size) await tx.delete(slot);
-    else await tx.put(slot, session ? { callSid, entries } : { entries });
+    else await tx.put(slot, session ? { callSid, expiresAt, entries } : { entries });
     return true;
   });
 }
 
 export async function clearSessionStorage(storage: DurableObjectStorage, callSid: string): Promise<void> {
   await storage.transaction(async tx => {
-    const saved = await tx.get<Store>(SESSION);
-    if (saved && saved.callSid === callSid) await tx.delete(SESSION);
+    const saved = await tx.get<SessionScratch>(SESSION_SCRATCH);
+    if (saved && saved.callSid === callSid) await tx.delete(SESSION_SCRATCH);
   });
 }

@@ -367,8 +367,10 @@ before returning. Both stores support `keys()`, `get(key)`, `set(key, value)` an
 each), up to 16 KiB of encoded entries in total. Use plain JSON values up to
 16 levels deep. Store dates as numbers or ISO strings. Each User has a separate Durable Object.
 `sessionStorage` is scoped to the telephone call ID across voice reconnects; the
-terminal callback deletes matching state. Even a missed callback cannot expose
-it to another call. User erasure clears both stores. Stored values are private:
+terminal callback deletes matching state. A durable alarm retries cleanup
+after the one-hour call limit plus 30 seconds if the callback failed or never
+arrived. Even a missed callback cannot expose data to another call.
+User erasure clears both stores. Stored values are private:
 keep reads separate from public web requests and Sandbox exports. Like other
 Code Mode inputs and results, values may appear in retained conversation history.
 
