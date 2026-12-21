@@ -451,8 +451,8 @@ WebSocket using the Orchestrator credential. `AUDITOR_MODEL` selects an
 audio-capable catalog entry; remove it to disable listening. Custom
 Orchestrator hosts disable the Auditor. The production setting applies to all
 admitted calls. It receives a narrowband mono mix of reflected caller and
-assistant audio with provisional transcript deltas. Receipt time approximates
-alignment: the input stream has no media timestamps. This cannot establish
+assistant audio with provisional transcript deltas. Output uses its media
+offsets anchored to receipt time; input has no media timestamps. This cannot establish
 handset playout. Recording, fixture and keypad menu intervals are excluded.
 
 Active windows run at 30 seconds, accelerated at a Handoff or recognized
@@ -462,7 +462,7 @@ or revocation cancels. A stalled review may lose older pending frames (45 s
 buffer). A separate, ephemeral provider cursor holds up to 18 minutes of
 history. On rollover or reconnect seed the next review with bounded private
 notes and up to six seconds from the previous mix. Fresh legs start clean.
-No audio in storage or timing logs. `auditor.review` reports seconds, latency,
+The Auditor saves no audio in storage or timing logs. `auditor.review` reports dropped frames, seconds, latency,
 usage, continuation and cost (`orchestrator` spend, `purpose: auditor`).
 `auditor.finding` records disposition; read the actual `auditor_finding` in
 retained context. `auditor.failed` indicates a missed review. Check these

@@ -1465,7 +1465,7 @@ export class VoiceSession {
           && this.liveAttached && this.liveSessionId === scope.liveSessionId;
         const event = { ...finding, trigger, after_call: trigger === "end" };
         this.state.waitUntil(this.record("auditor.finding", {kind:finding.kind, trigger, wake}, scope));
-        await this.orchestratorEvent(`[harness event] auditor_finding: ${JSON.stringify(event)}`, wake);
+        await this.orchestratorEvent(`[auditor_finding] ${JSON.stringify(event)}`, wake);
       }, trigger => this.state.waitUntil(this.record("auditor.failed", {trigger}, scope)));
       this.auditor = auditor;
     } catch {
@@ -2052,7 +2052,7 @@ export class VoiceSession {
         break;
       case "session.output_audio.delta":
         if (auditor && typeof message.delta === "string" && message.delta.length <= 64000) {
-          try { auditor.audio("voice", base64ToBytes(message.delta), receivedMs); }
+          try { auditor.audio("voice", base64ToBytes(message.delta), receivedMs, message.start_ms); }
           catch { /* malformed reflected output cannot interrupt the call */ }
         }
         break;

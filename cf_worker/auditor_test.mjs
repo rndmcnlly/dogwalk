@@ -50,7 +50,7 @@ test("VoiceSession routes both sides and queues only urgent Findings with wake",
     await tick();
   }
   assert.deepEqual(events.map(e=>e.wake),[false,true]);
-  assert.match(events[0].text,/auditor_finding/);
+  assert.match(events[0].text,/^\[auditor_finding\]/);
   const turn = requests[0].input.at(-1);
   assert.equal(JSON.parse(turn.content[0].text).transcript,"caller: hello\nvoice: hi");
   assert.ok(Buffer.from(turn.content[1].audio_url.split(",")[1],"base64").readInt16LE(400)>4500);
@@ -127,6 +127,20 @@ test("malformed result and cancellation do not deliver", async t => {
   assert.deepEqual(findings,[]);
 });
 
+test("provider output gaps survive jitter, stalled windows count evicted audio", async t => {
+  const {a,windows} = setup(t,()=> '```json\n{"kind":"silent"}\n```');
+  a.audio("voice",frame(),Date.now(),200);
+  a.audio("voice",frame(),Date.now()+200,1200);
+  a.handoff();
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(windows[0].seconds,1.2);
+  a.audio("caller",frame(),Date.now());
+  a.audio("caller",frame(),Date.now()+46000);
+  await a.finish();
+  assert.equal(windows[1].dropped,1);
+});
+
 test("no custom host, no tools, independent socket cursor, rollover", async t => {
   const env = {AUDITOR_MODEL:"gpt-6.3-astra",ORCHESTRATOR_API_KEY:"test"};
   assert.equal(auditorListener({...env,ORCHESTRATOR_API_BASE:"https://example.org"},()=>{}),undefined);
@@ -146,8 +160,9 @@ test("no custom host, no tools, independent socket cursor, rollover", async t =>
   }
   t.mock.method(globalThis,"fetch",async () => ({webSocket:new Fake()}));
   const l = auditorListener(env,()=>{});
+  const padded = btoa("\x34\x12".repeat(120001));
   for (let i=0; i<37; i++)
-    await l.review({trigger:"routine",seconds:30,transcript:"hello",notes:["old"],audio:btoa("a"+i)});
+    await l.review({trigger:"routine",seconds:30,transcript:"hello",notes:["old"],audio:i===35?padded:btoa("ab")});
   l.close();
   assert.equal(frames[0].store,false);
   assert.equal(frames[0].tools,undefined);
@@ -155,7 +170,9 @@ test("no custom host, no tools, independent socket cursor, rollover", async t =>
   assert.equal(frames[1].input.length,1);
   assert.equal(frames[36].previous_response_id,undefined);
   assert.match(JSON.stringify(frames[36]),/old/);
-  assert.ok(JSON.stringify(frames[36]).includes(btoa("a35")));
+  const ref = frames[36].input.at(-1).content[1].audio_url.split(",")[1];
+  assert.equal(atob(ref).length,96000);
+  assert.equal(atob(ref).slice(0,2),"\x34\x12");
 });
 
 test("research archive limited by Root, time and pending writes; no arbitrary fields", async () => {
@@ -179,4 +196,25 @@ test("research archive limited by Root, time and pending writes; no arbitrary fi
   assert.doesNotMatch(writes[0][1],/private/);
   env.ROOT_CAPTURE_UNTIL="2020-01-01";
   assert.equal(make(true),undefined);
+});
+
+test("incomplete reviews charge reported usage without delivering partial text", async t => {
+  class Fake extends EventTarget {
+    readyState = WebSocket.OPEN;
+    accept() {}
+    close() {}
+    send() {
+      const response = {usage:{output_tokens:768}, output:[]};
+      queueMicrotask(()=>this.dispatchEvent(new MessageEvent("message",
+        {data:JSON.stringify({type:"response.incomplete",response})})));
+    }
+  }
+  t.mock.method(globalThis,"fetch",async()=>({webSocket:new Fake()}));
+  const charges = [];
+  const l = auditorListener({AUDITOR_MODEL:"gpt-6.3-astra",ORCHESTRATOR_API_KEY:"test"},
+    (model,usage,detail)=>charges.push({usage,detail}));
+  await assert.rejects(l.review({trigger:"routine",audio:"AAAA",seconds:1,notes:[],transcript:""}));
+  assert.equal(charges[0].usage.output_tokens,768);
+  assert.equal(charges[0].detail.failed,true);
+  l.close();
 });

@@ -20,9 +20,9 @@ private observation worth remembering across windows (e.g. a recurring discrepan
 
 type Trigger = "routine" | "handoff" | "correction" | "end";
 type Role = "caller" | "voice";
-type Frame = { role: Role; at: number; pcm: Int16Array };
+type Frame = { role: Role; at: number; pcm: Int16Array; mediaMs?: number };
 export type Review = {
-  trigger: Trigger; seconds: number; transcript: string; audio: string; notes: string[];
+  trigger: Trigger; seconds: number; transcript: string; audio: string; notes: string[]; dropped: number;
 };
 export type Finding = { kind: "finding" | "urgent"; text: string };
 export interface Listener {
@@ -52,9 +52,15 @@ function narrow(samples: Int16Array): Int16Array {
 function mix(frames: Frame[]) {
   const tracks = { caller: 0, voice: 0 };
   const origin = frames[0].at;
-  const chunks = frames.map(({role, at, pcm}) => {
+  const anchor = frames.find(f => f.mediaMs !== undefined);
+  const chunks = frames.map(({role, at, pcm, mediaMs}) => {
     let offset = Math.max(0, (at - origin) * 8);
-    if (tracks[role] && offset < tracks[role] + 1200) offset = tracks[role];
+    if (mediaMs !== undefined && anchor) {
+      const aligned = (anchor.at - origin + mediaMs - anchor.mediaMs!) * 8;
+      // Ignore implausible offsets after a reset; never allocate from an unbounded clock.
+      if (aligned >= 0 && aligned <= 46 * 8000) offset = aligned;
+    } else if (tracks[role] && offset < tracks[role] + 1200) offset = tracks[role];
+    offset = Math.max(offset, tracks[role]);
     tracks[role] = offset + pcm.length;
     return { offset, pcm };
   });
@@ -70,6 +76,7 @@ function mix(frames: Frame[]) {
 export class Auditor {
   private frames: Frame[] = [];
   private samples = 0;
+  private dropped = 0;
   private lines: {role: Role; text: string}[] = [];
   private notes: string[] = [];
   private active = false;
@@ -89,15 +96,17 @@ export class Auditor {
     this.failed = failed;
   }
 
-  audio(role: Role, bytes: Uint8Array, at: number) {
+  audio(role: Role, bytes: Uint8Array, at: number, mediaMs?: number) {
     if (this.ended || bytes.length < 6 || bytes.length > 48000 || bytes.length % 2) return;
     const pcm = narrow(new Int16Array(bytes.buffer, bytes.byteOffset, bytes.length/2));
-    this.frames.push({ role, pcm, at });
+    this.frames.push({ role, pcm, at, mediaMs: role === "voice" && Number.isSafeInteger(mediaMs) ? mediaMs : undefined });
     this.samples += pcm.length;
     // Bound both the buffered audio and the mix allocation even on bursty
     // replays or a slow inference. Two full tracks at 8 kHz for 45 seconds.
-    while (this.frames.length > 1000 || this.samples > 720_000 || at - this.frames[0].at > 45_000)
+    while (this.frames.length > 1000 || this.samples > 720_000 || at - this.frames[0].at > 45_000) {
       this.samples -= this.frames.shift()!.pcm.length;
+      if (this.active) this.dropped++;
+    }
     // Keep a little pre-roll through dead air, without paying to analyze silence.
     if (!this.active && pcm.some(s => Math.abs(s) > 500)) this.activate();
     if (!this.active && this.frames.length > 12) this.samples -= this.frames.shift()!.pcm.length;
@@ -110,7 +119,7 @@ export class Auditor {
     else this.lines.push({role, text: text.slice(-4000)});
     if (this.lines.length > 100) this.lines.shift();
     this.activate();
-    if (role === "caller" && /\b(?:that's not what i said|you misheard|i didn't say|no,? i meant)\b/i.test(this.lines.at(-1)!.text.slice(-64)))
+    if (role === "caller" && /\b(?:that's not what i said|you misheard|i didn't say|no,? i meant)[.!?, ]*$/i.test(this.lines.at(-1)!.text.slice(-64)))
       this.schedule("correction", 1000);
   }
 
@@ -151,12 +160,14 @@ export class Auditor {
     this.active = false;
     this.last = Date.now();
     const frames = this.frames.splice(0);
+    const dropped = this.dropped;
+    this.dropped = 0;
     this.samples = 0;
     const transcript = this.lines.splice(0).map(l => `${l.role}: ${l.text}`).join("\n").slice(-12000);
     try {
-      const raw = await this.listener.review({ ...mix(frames), trigger, transcript, notes: [...this.notes] });
+      const raw = await this.listener.review({ ...mix(frames), trigger, transcript, dropped, notes: [...this.notes] });
       if (this.cancelled) return;
-      const result = JSON.parse(raw);
+      const result = JSON.parse(raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
       if (!["silent", "finding", "urgent"].includes(result.kind)) throw Error("Invalid disposition");
       if (result.kind !== "silent") {
         if (typeof result.text !== "string" || !result.text.trim()) throw Error("Empty Finding");
@@ -219,20 +230,25 @@ export function auditorListener(env: Env, metered: (model: string, usage: unknow
           audio(reference),
         ] : []),
         {type:"input_text", text: JSON.stringify({trigger: window.trigger, transcript: window.transcript,
+          missing_audio_frames: window.dropped,
           prior_observations: seconds ? undefined : window.notes})},
         audio(window.audio),
       ]};
       const {result, continued} = await socket.request({
-        model: endpoint.model, store:false, ...endpoint.reasoning, max_output_tokens: 320,
+        model: endpoint.model, store:false, ...endpoint.reasoning, max_output_tokens: 768,
         input: [{role:"developer", content: instructions}, turn],
-      }, [], undefined);
+      }, [], undefined).catch(error => {
+        if (error?.usage) metered(endpoint.model, error.usage, {trigger: window.trigger, failed:true,
+          dropped: window.dropped, seconds:window.seconds, ms:Date.now()-start});
+        throw error;
+      });
       metered(endpoint.model, result.usage, {trigger: window.trigger, seconds: window.seconds,
-        ms: Date.now()-start, continued});
+        dropped: window.dropped, ms: Date.now()-start, continued});
       if (closed) return "";
       if (!seconds && reference) seconds += 6;
       seconds += window.seconds;
-      // Copy (don't pin the parent string); 128k base64 chars = six seconds.
-      reference = btoa(atob(window.audio.slice(-128000)));
+      // Cut decoded bytes on whole PCM16 samples, even with base64 padding.
+      reference = btoa(atob(window.audio.slice(-128004)).slice(-96000));
       return (result.output as {content?: {type:string; text:string}[]}[])
         .flatMap(o => o.content ?? []).filter(i => i.type === "output_text").map(i => i.text).join("");
     },

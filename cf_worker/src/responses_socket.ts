@@ -128,6 +128,7 @@ export class ResponsesSocket {
           else if (["error", "response.failed", "response.incomplete", "response.cancelled"].includes(data.type)) {
             const code = data.error?.code ?? data.response?.error?.code;
             const error = new Error("Responses request failed");
+            if (this.ephemeral && data.response?.usage) Object.assign(error, {usage:data.response.usage});
             if (typeof code === "string" && /^[a-z_]{1,64}$/.test(code)) error.name = code;
             finish(undefined, error);
           }
