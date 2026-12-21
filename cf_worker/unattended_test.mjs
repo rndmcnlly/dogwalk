@@ -65,7 +65,10 @@ test("a missed hangup leaves a durable scratch deadline, retried on deletion fai
     if (++attempts===1) throw Error("transient failure");
     saved=undefined;
   };
-  await assert.rejects(h.advance(1),/transient failure/);
+  let flushes=0;
+  h.session.flushAccessRevocations=async()=>{flushes++};
+  await h.advance(1);
+  assert.equal(flushes,1,"scratch cleanup failure must not delay access revocation");
   assert.equal(h.alarm(),expiresAt+30_000);
   await h.advance(1);
   assert.equal(attempts,2);

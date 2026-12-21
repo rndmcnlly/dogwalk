@@ -1121,8 +1121,13 @@ export class VoiceSession {
     if (this.forgotten || this.forgetting) return;
     try {
       await this.sendCallNotice().catch(() => console.warn("Call notice unavailable"));
-      const saved = await this.state.storage.get<SessionScratch>(SESSION_SCRATCH);
-      if (saved && saved.expiresAt <= Date.now()) await clearSessionStorage(this.state.storage, saved.callSid);
+      try {
+        const saved = await this.state.storage.get<SessionScratch>(SESSION_SCRATCH);
+        if (saved && saved.expiresAt <= Date.now()) await clearSessionStorage(this.state.storage, saved.callSid);
+      } catch {
+        // The stored deadline remains due. Continue with keepalive and revocations.
+        console.warn("Session storage cleanup failed; retrying on the next alarm");
+      }
       await this.maintainSandbox().catch(() => console.warn("Sandbox keepalive check failed"));
       if (this.liveAttached && this.agentConnected() && !this.revoked) {
         for (const session of this.permissionRetries.keys()) await this.retryPermissions(session);
