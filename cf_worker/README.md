@@ -109,7 +109,7 @@ region that holds it). `build_sandbox_image.py` builds it: OpenCode `2.2.7`, the
 Gateway as entrypoint, tmux, a desktop (xfce4, noVNC, Chromium) and ttyd for Human Takeover,
 passwordless sandbox-local `sudo`, and network diagnostic utilities. The OpenCode config
 selects `openai/gpt-6.1-terra` for coding and `openai/gpt-6-luna` for titles.
-Build `dogwalk-agent-20261218-v2` with both model defaults and the guest secret alias.
+Build `dogwalk-agent-20261221-v1` with both model defaults, the guest secret alias and Agent web instructions.
 Both keys need Responses access to those two models in the same project.
 Every Sandbox is a virtual machine, so Chromium keeps its own
 sandbox.
@@ -142,6 +142,18 @@ run storages enabled, full-permission Actors disabled, Run only on approved
 Actors). Rotate expiring credentials under the same names. Existing Sandboxes
 need a separate mount update preserving inference and a fresh process environment.
 Guest provisioning only mounts the guest inference secret.
+Use separate Tavily keys for the Worker and Root Sandbox; account quotas may
+still be shared. For a maintenance-eligible Root Sandbox `s` in the pinned
+Daytona v2 SDK, verify its assignment and take a fresh `m = s.get_secrets()`.
+Only for an inference-only Root mount, with no live call or active work:
+
+```python
+assert tuple(m.secrets) == ("DOGWALK_OPENAI_API_KEY",)
+s.replace_secrets(secrets=[*m.secrets, "DOGWALK_TAVILY_API_KEY", "DOGWALK_APIFY_TOKEN"], if_match=m.etag)
+```
+
+Stop and start to refresh existing processes, then verify `s.get_secrets().status`
+is `applied`. A pause preserves the old environment.
 
 If a sandbox is deleted directly in Daytona, D1 temporarily retains a stale
 provider ID. Daytona keeps answering for a deleted Sandbox, with status `deleted`,

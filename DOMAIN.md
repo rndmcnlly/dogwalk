@@ -350,6 +350,8 @@ The filesystem scope made available to an Agent Session: its working directory, 
 
 An optional execution and security boundary around Agents, processes, files, network access, and credentials. Daytona is one possible sandbox provider.
 
+The Root Sandbox can use operator-funded web services directly. A Vouch grants a separate Workspace and does not convey that authority.
+
 **Not:** An Agent concept or synonym for Workspace.
 
 ### Sandbox Assignment

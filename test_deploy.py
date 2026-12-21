@@ -11,7 +11,7 @@ class Deployment(unittest.TestCase):
     def test_image_and_secret_gate(self):
         config = tomllib.loads((deploy.ROOT / "cf_worker/wrangler.toml").read_text())["vars"]
         def check(**changes):
-            deploy.check_config(config | changes, "dogwalk-agent-20261218-v2", "us-east-ash-1")
+            deploy.check_config(config | changes, "dogwalk-agent-20261221-v1", "us-east-ash-1")
         catalog = json.loads((deploy.ROOT / "cf_worker/src/orchestrator_models.json").read_text())
         for model in catalog["openai"]["models"]:
             check(ORCHESTRATOR_MODEL=model, ORCHESTRATOR_REASONING_EFFORT="low")
@@ -31,6 +31,17 @@ class Deployment(unittest.TestCase):
                         dict(GUEST_AGENT_SECRET=config["DAYTONA_AGENT_SECRET"])]:
             with self.assertRaises(SystemExit):
                 check(**changes)
+
+    def test_web_secrets_require_exact_hosts(self):
+        config = tomllib.loads((deploy.ROOT / "cf_worker/wrangler.toml").read_text())["vars"]
+        provider = Mock()
+        hosts = {"DOGWALK_TAVILY_API_KEY": ["api.tavily.com"], "DOGWALK_APIFY_TOKEN": ["api.apify.com"]}
+        provider.secrets.get.side_effect = lambda name: Mock(allowed_domains=hosts.get(name, ["api.openai.com"]))
+        deploy.check_secret_hosts(provider, config)
+        for name, domains in hosts.items():
+            with patch.dict(hosts, {name: domains + ["other.example"]}):
+                with self.assertRaisesRegex(SystemExit, name):
+                    deploy.check_secret_hosts(provider, config)
 
     @patch("deploy.wait_for_no_call")
     @patch("deploy.daytona_client")
