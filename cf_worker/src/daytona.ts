@@ -82,7 +82,7 @@ export async function findSandboxes(env: Env, identity: string): Promise<Daytona
   return page.sandboxes.filter((sandbox) => !GONE_STATUSES.includes(sandbox.status));
 }
 
-export async function createSandbox(env: Env, name: string, identity: string): Promise<DaytonaSandbox> {
+export async function createSandbox(env: Env, name: string, identity: string, secrets: string[]): Promise<DaytonaSandbox> {
   return daytonaFetch<DaytonaSandbox>(env, "/sandboxes", {
     method: "POST",
     body: JSON.stringify({
@@ -96,7 +96,7 @@ export async function createSandbox(env: Env, name: string, identity: string): P
       disk_max_mib: 10_240,
       // A project secret's name, not a value: the egress proxy substitutes the key into HTTPS
       // headers to allowlisted hosts, so the Sandbox only ever holds a placeholder.
-      ...(env.DAYTONA_AGENT_SECRET ? { secrets: [env.DAYTONA_AGENT_SECRET] } : {}),
+      ...(secrets.length ? { secrets } : {}),
       labels: { [DAYTONA_LABEL_MANAGED]: "dogwalk", [DAYTONA_LABEL_IDENTITY]: identity },
       // Pausing keeps memory, so the Agent's processes are still there on the next call. Only
       // the Worker wakes a Sandbox: a stray request to a link must not start one.

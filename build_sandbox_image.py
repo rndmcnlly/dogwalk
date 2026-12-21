@@ -16,7 +16,7 @@ from daytona.v2 import ImageBuilder, NotFoundError
 
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_NAME = "dogwalk-agent-20261218-v2"
+DEFAULT_NAME = "dogwalk-agent-20261221-v1"
 REGION = "us-east-ash-1"  # an image builds in one home region, so Sandboxes are created there too
 OPENCODE_VERSION = "2.2.7"
 # Also what `deploy.py --patch-sandboxes` installs into an existing Sandbox with another version.

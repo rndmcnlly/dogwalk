@@ -78,6 +78,14 @@ def check_config(config, image_name, region):
         sys.exit("refusing to deploy: check dedicated guest secret")
 
 
+def check_secret_hosts(daytona, config) -> None:
+    hosts = json.loads((ROOT / "cf_worker/src/root_web_secrets.json").read_text())
+    hosts.update({config[key]: "api.openai.com" for key in ("DAYTONA_AGENT_SECRET", "GUEST_AGENT_SECRET")})
+    for name, host in hosts.items():
+        if list(daytona.secrets.get(name).allowed_domains or []) != [host]:
+            sys.exit(f"refusing to deploy: {name} must be restricted to {host}")
+
+
 def check_provider() -> None:
     """Refuse a Worker deploy whose new Sandboxes could not be created."""
     from daytona.v2 import NotFoundError
@@ -88,13 +96,9 @@ def check_provider() -> None:
     daytona = daytona_client()
     try:
         image = daytona.images.get(config["DAYTONA_IMAGE"])
-        root_secret = config["DAYTONA_AGENT_SECRET"]
-        guest_secret = config.get("GUEST_AGENT_SECRET")
-        for name in {root_secret, guest_secret} - {None}:
-            if list(daytona.secrets.get(name).allowed_domains or []) != ["api.openai.com"]:
-                sys.exit(f"refusing to deploy: {name} must be restricted to api.openai.com")
+        check_secret_hosts(daytona, config)
     except NotFoundError:
-        sys.exit("refusing to deploy: image or required root or guest secret missing. See build_sandbox_image.py and "
+        sys.exit("refusing to deploy: image, inference secret or Root web secret missing. See build_sandbox_image.py and "
                  "cf_worker/README.md.")
     if image.status != "ready":
         sys.exit(f"refusing to deploy: image {image.name!r} is {image.status}")

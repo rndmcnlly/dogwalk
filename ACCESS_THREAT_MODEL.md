@@ -29,8 +29,9 @@ Workspace paths use the same real-path boundary as Whiteboard files. As with the
 ### Authorization: powers inside the Sandbox
 
 - **Inference:** Daytona supplies a placeholder. Its [documented proxy](https://www.daytona.io/docs/en/secrets/) substitutes the value in outbound HTTPS headers only on allowed hosts and scrubs the literal value from responses. The configured operator secret was restricted to `api.openai.com` on 2026-12-18. No extraction testing was performed. Assume an Agent can exercise the full API authority of that key on that host, including spending and any provider-side resources its permissions allow. Host restriction alone does not isolate tenants or restrict API paths. Guests share one restricted key in the operator's OpenAI project. Limit it to Responses generation, disable storage where possible and deny reads of project resources. Guests can exhaust shared limits and disrupt the operator's calls and work.
-- **No other provisioned credentials:** Dogwalk provisions no GitHub token, git
-  credential, or search key. Twilio, Daytona, identity, and admin secrets stay in
+- **Root web access:** Root Sandbox processes can use Daytona placeholders on `api.tavily.com` and `api.apify.com` directly. Guests receive neither. Assume every process can exercise all permissions and spend the available balance. The Agent's budget instructions are advisory. Apify Run permission includes webhook management; use restricted execution, selected Actors and default run storages only. External runs and stored results can outlive Sandbox deletion. Revoke provider tokens separately.
+- **Other credentials:** Dogwalk provisions no GitHub token or git
+  credential. Twilio, Daytona, identity, and admin secrets stay in
   the Worker.
 - **Caller-connected credentials:** a caller may sign a Sandbox tool in to an
   account of their own through a device authorization flow (the
