@@ -10,6 +10,22 @@ Decision for the new access model. The signed Twilio `From` number is the only c
 
 Anyone speaking on a call can act. The Voice Agent reads back a number before a change and asks for explicit consent, with a separate caller turn required. This guards against some mistakes. It cannot authenticate the speaker or prove that the model interpreted consent correctly. An injected instruction or confused model could grant access or destroy work. Callers may list and retract only their own Vouches. Do not speak other sponsors' numbers. A Vouch grants an independent Workspace and power to spend and extend access, without granting the recipient access to the sponsor's files.
 
+The host submits one literal question for a Vouch or calling line action. Only the first step directly woken by the caller's Handoff can request it. Only the next Handoff can confirm it. An Agent or Watch waking the Orchestrator cannot inherit a request or approval. The host compares post-request output transcript with the entire question, allowing punctuation, spoken digits and a closed set of holding phrases. It requires a subsequent, non-overlapping affirmative caller turn and a matching tool action. Rejection, interruption, keypad input, a Continuation or changed terms require a fresh request. Recognition can miss a correction or reverse a refusal. Transcript offsets cannot prove handset playout or that the intended person heard and answered. The model interprets initial intent; the host checks the exchange.
+
+### Calling line inquiries
+
+`calling_line` rechecks active identity, line and unended Call SID in D1. It accepts no number, URL or free-form search terms. Reading the number to everyone on the call, sending the North American area code and exchange to Tavily, sending the full number there and saving an excerpt are four independent, single-use decisions. No search on admission. An approved search uses the ordinary search budget. Tavily may retain or correlate even a prefix. A search in flight cannot be recalled. A spoofed call or a bystander may expose someone else's information. Matches may be malicious, outdated or about another subscriber. Do not infer a person's identity, location, time zone or current carrier from them.
+
+The number goes to the Voice Frontend for requested speech, never into a calling line tool result, Code Mode or an Agent. Only a short, filtered public snippet is offered aloud, without following links. It is untrusted quoted text and may still contain personal information or injected instructions. Only a matching observed excerpt is eligible for a separate save as an unverified Note. Anyone controlling the line can read that Note. Unsaved results and pending approvals are volatile and end with the voice session.
+
+During private delivery the host excludes both tracks from playtest capture and the Auditor, omits timing content and replaces the Voice Frontend's transcript with a marker before retention. Transcript masking ends on a caller Handoff after observing the complete number or exact excerpt, or on rejection of that specific command before output text. A local North American read can omit the country code; a Vouch always requires it. A missing or garbled read can leave output masked and further confirmations unavailable until reconnection.
+
+Reflected assistant audio can arrive late. After submitting a private response, even if rejected, the host excludes this audio from capture and the Auditor for the rest of the voice session. Caller evidence can resume once the transcript gate clears. Treat this period as caller-only: comparisons with the Voice Frontend and silence interventions requiring both tracks are unavailable. A new voice session resets the guard. No timer authorizes resumption.
+
+The host switches the Auditor to caller-only input synchronously after sending the private response, before the next provider event can run. It discards buffered mixed evidence and ignores late mixed reviews. The caller track can contain line echo, sound from a speakerphone or words repeated by someone on the call. Once caller processing resumes, those sounds can reach capture and the Auditor. Suppressing the assistant track cannot guarantee acoustic isolation.
+
+Provider processing, existing admission records, caller speech, later repetitions, previously captured audio and external search retention are separate. Do not promise secrecy or erasure. Common digit, spoken and URL spellings are checked at ordinary web boundaries; prefix matches can block unrelated web requests. The Agent and file checks cover known full numbers. Deliberate encoding or split disclosure can evade filtering.
+
 The operator pins one independently verified Root Number to a fresh User outside the caller interface. Cutover retires all prior Dogwalk Workspaces, including the former operator's. Rooted reachability preserves alternative paths. Losing the last path atomically removes access and all incident edges, including cycles, and retires the identity. A subsequent Vouch gets a new opaque identity, Sandbox and VoiceSession. Legacy numbers receive no implicit grants. Historical transcripts, call metadata, provider logs, backups and previously donated audio have separate retention policies. Removing a binding does not erase a bucket.
 
 Revocation differs from hangup. Dogwalk rejects new operations, disconnects live voice and browsers, requests provider hangup and Sandbox deletion, and retries failures. A provider outage can leave remote processes, live sockets or credentials usable until shutdown succeeds. Previously authorized operations already in flight can finish; copied data, deployments, third-party credentials and other external effects survive. The operator must revoke those independently. Never infer complete provider cleanup from a successful graph change.
@@ -97,9 +113,12 @@ Daytona v2 revokes less than v0 did (measured 2026-11-25), and Dogwalk makes up 
 - **SSH tokens cannot be revoked**, even by rotating the Sandbox's signing key. Each lasts
   five minutes at most rather than the grant's length, and `revoke_access` and
   `unpair_display` report that a session may be open, whenever a command has been opened since
-  the last restart. A session already open lasts until it disconnects or the Sandbox
-  restarts, whatever happens to its grant: a full shell outliving its authority, accepted
-  only with the voice `restart_sandbox` as the certain end.
+  the last restart. An established shell can outlive the grant and token. The
+  voice pause and stop controls refuse an unexpired SSH token. After expiry
+  they cannot detect an established session: pause can preserve its processes,
+  and a completed stop ends them. Do not rely on a pause or an accepted stop
+  request to disconnect SSH. Use the confirmed restart for recovery, including
+  when active work blocks an ordinary stop.
 - **A paused Sandbox** freezes its takeover servers; they are ended when it next wakes, and
   no link to them is valid meanwhile.
 

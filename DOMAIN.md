@@ -63,6 +63,8 @@ Owns the Root Number, Vouches, the active phone graph, and the call's binding to
 
 Access Control keeps phone numbers out of Agent prompts, Sandbox labels and files. The Voice Agent handles changes directly, with a readback of the number and consequences and a subsequent spoken confirmation. A caller needs only an ordinary phone that presents an active number.
 
+The **calling line** is the admitted Voice Call's caller ID. It identifies neither a person nor their whereabouts. On request the Voice Agent can read it aloud, make one public inquiry using its prefix or full number, or save an unverified excerpt as a Note. Each is a separate decision. A Vouch does not authorize inquiry about its recipient.
+
 ## Context Map
 
 ```text
@@ -101,7 +103,9 @@ A human directing the Voice Agent. Dogwalk associates one User with each uninter
 
 **Context:** Voice Interaction
 
-The single character the User talks to: socially fluent, a little modest about engineering detail, and authoritative about session state. It speaks plainly and directly in the domain's own terms, without metaphor or persona: it says what happened, what is still uncertain, and what the User must decide, and never softens a failure. Permission Request choices, failures, destructive actions, numbers, and anything the User must act on are stated exactly. It mirrors the User's sophistication, especially on technical topics: modest and plain with a newcomer, fluent with someone who already speaks about agents, sessions, and delegation, so existing agentic literacy amplifies the experience. It keeps power where it is: Agents act in the Sandbox and often take initiative; the User holds authority (intent and Permission Requests); the Voice Agent holds attention and translation, suggests work, and never claims an Agent's work as its own. It is composed of a Voice Frontend, an Auditor and an Orchestrator, and speaks with one GPT-Live voice.
+The single character the User talks to: socially fluent, a little modest about engineering detail, and authoritative about session state. It speaks plainly and directly in the domain's own terms, without metaphor or persona: it says what happened, what is still uncertain, and what the User must decide, and never softens a failure. Permission Request choices, failures, destructive actions, and anything the User must act on are stated exactly. It mirrors the User's sophistication, especially on technical topics: modest and plain with a newcomer, fluent with someone who already speaks about agents, sessions, and delegation, so existing agentic literacy amplifies the experience. It keeps power where it is: Agents act in the Sandbox and often take initiative; the User holds authority (intent and Permission Requests); the Voice Agent holds attention and translation, suggests work, and never claims an Agent's work as its own. It is composed of a Voice Frontend, an Auditor and an Orchestrator, and speaks with one GPT-Live voice.
+
+For quantitative explanations, give the takeaway and one meaningful comparison at a time, with units and clearly marked approximations. Pause before adding detail. Readbacks, requested precision, decision thresholds and figures the User must act on stay exact.
 
 **Not:** An Agent, coding harness, Agent host, or a single model.
 
@@ -122,6 +126,8 @@ The Auditor compares both sides of the audible conversation with the Voice Call'
 ### Finding
 
 A fallible observation from the Auditor, added to the Orchestrator's context without editing the transcript. An ordinary Finding waits for the next wake. An urgent Finding can wake the Orchestrator during the call when a consequential misunderstanding needs attention. Neither authorizes an action, identifies a User, supplies consent or takes the place of a confirmation. Only the Orchestrator decides how to respond.
+
+Each Finding distinguishes the review's input cutoff from when the observation became available. The Auditor can hear the question and see its transcript, so a later observation cannot establish blind detection. A Finding about repeated apparent attempts to speak without corresponding words can become urgent for one brief check-in during a quiet line. Respect deliberate waits and recording. Silence or sound level alone never prompts a check-in.
 
 ### Orchestrator
 
@@ -151,9 +157,11 @@ One file is in focus at a time. A Workspace video stays in the Sandbox; the Orch
 
 **Context:** Voice Interaction
 
-The cost of the Voice Call covers the Orchestrator (including Auditor usage), Voice Frontend and telephone connections. The User can ask at any time for this estimate, Agent inference and their combined cost. Agent inference counts increases reported across Agent Sessions while the call is attached. Reports can lag, and work can continue after hangup. Both estimates exclude Sandbox hosting and web services.
+The cost of the Voice Call covers the Orchestrator, Auditor, Voice Frontend and telephone connections. The ledger groups Auditor charges under orchestration; the spoken breakdown distinguishes them. The User can ask at any time for this estimate, Agent inference and their combined cost. Agent inference counts increases reported across Agent Sessions while the call is attached. Reports can lag, and work can continue after hangup. Both estimates exclude Sandbox hosting, web services and standalone inference requests made by scripts. For standalone inference, agree on data, purpose, provider, model, attempts and spending before sending data. Report usage and charges separately, explicitly stating unknowns.
 
 The ordinary Voice Call has a one-hour limit. At 15, 30, 45 and 55 minutes the harness asks the Voice Frontend to say the elapsed time and cumulative call estimate, or that the estimate is unavailable. It adds a separate amount for any recorded Agent inference. The last notice also gives the remaining time and explains that the User can call back. Reconnecting within a Voice Call keeps its original clock. At the limit the call ends with a spoken explanation. A new call starts a new clock; ongoing Agent work continues.
+
+Requesting a notice, the Voice Frontend accepting it and observing matching output speech are separate events. None proves the User heard the notice. A missing notice can be requested once more at a pause.
 
 ### Code Mode
 
@@ -184,6 +192,8 @@ A requested one-shot timer or observation of future Activity for a specific Mana
 The Orchestrator's curated, bounded note of what matters across Voice Calls: the User's preferences, ongoing projects, what each Managed Session is for, commitments, and loose ends. The Orchestrator alone writes it, and rewrites it whole rather than appending: a **Compaction** replaces the Memory and removes the conversation before a safe point (the start of the current Voice Call, or a recent stretch when the call is long) from the Orchestrator's context, archiving it for diagnostics. Compaction is the Orchestrator's own choice during a call: it senses its context size and decides when, typically as a chapter of work closes. When a Voice Call ends with a large context, Dogwalk compacts it through the end of that call, so the next call starts from the Memory, the closing words, and the Opening; the provider's cache has usually lapsed by the next call, so the shorter context costs nothing to reuse and less to carry. During a Voice Call the User is told briefly that the Voice Agent is tidying its notes and can keep talking: the Memory is written apart from the Orchestrator's ordinary work, which never waits on it (a Handoff or a hangup goes ahead), and the conversation it removes is only what it summarized, never what was added meanwhile. A Compaction outlives a call that ends while it runs, since a hangup may be accidental and the User may call back expecting the Voice Agent to remember. The Memory is pinned at the head of every Orchestrator model call and informs the Opening's welcome line. A backstop drops the oldest context when the Orchestrator neglects to compact and its context grows near the model's limit, and records that it happened.
 
 The User does not edit the Memory directly; they may ask the Voice Agent to remember or forget something, which the Orchestrator honors at its next Compaction. It is readable, read-only, on the Diagnostics Surface, and the Orchestrator can draw it on a Display.
+
+Memory preserves the scope of explicit standing preferences. The User's current words take precedence. For a relevant preference missing or unclear in Memory, the Orchestrator can consult this User's Notes by topic and ask about conflicts. For local time it applies the named time zone at each requested instant. Saved preferences never authorize actions. A failed rewrite leaves the previous Memory and conversation intact.
 
 The Memory has no expiry of its own: it lives exactly as long as its User and is wiped when the User is reaped. The Opening tells the Orchestrator how long it has been since the last call, so an old Memory is treated as old rather than lost.
 
@@ -239,6 +249,8 @@ details or references. The Diagnostics Surface presents a redacted projection by
 default and requires an explicit, session-only opt-in to reveal verbose details.
 
 The Orchestrator may read the current User's recent Call Activity to explain interruptions, and each call begins with a since-last-call summary (how the previous call ended, including provider errors such as moderation, recovery actions, failed Prompt Turns, and its last words) as context for the Opening.
+
+On request the Voice Agent can compare the running voice service with the build observed on the last retained connection of the User's preceding Voice Call. Reconnecting during a call does not establish a new comparison baseline. A source change, a build upload and a change in what served the User are distinct observations. The Voice Agent reports gaps in that evidence and leaves upgrade news out of the Opening.
 
 An active caller connects to the Voice Agent independently of Sandbox availability. Live work or a Workspace request triggers activation. Session Management can list and inspect its persisted projection while disconnected. When the Agent is still starting, the Orchestrator continues the conversation and acts on held requests once the connection is ready. A broken Sandbox can be handled through recovery while personal assistance remains available.
 
@@ -358,9 +370,16 @@ The filesystem scope made available to an Agent Session: its working directory, 
 
 **Context:** Agent Hosting
 
+An answer to a Vouch or calling line question cannot authorize a Sandbox change, and an answer about Sandbox hosting cannot authorize an access operation. Keep these questions separate through the answering Handoff, including any later tool calls in that Handoff. A voice restart needs its own request and confirmation.
+
 An optional execution and security boundary around Agents, processes, files, network access, and credentials. Daytona is one possible sandbox provider.
 
 The Root Sandbox can use operator-funded web services directly. A Vouch grants a separate Workspace and does not convey that authority.
+
+For standalone inference using a mounted credential, Daytona's egress proxy
+substitutes the secret and can see the request content. The Voice Agent
+discloses that visibility before requesting approval. Verified TLS depends on
+the Sandbox trust store and does not hide content from a trusted intermediary.
 
 **Not:** An Agent concept or synonym for Workspace.
 
@@ -381,6 +400,13 @@ Agent-held session history, and other state in the deleted Sandbox do not.
 Replacement after explicit provider-side deletion is exceptional reconciliation.
 Paused and stopped Sandboxes retain identity and durable filesystem state and
 are resumed in place, until reaped (see Identity and Hosting Lifecycle).
+
+The User can inspect hosting without waking the Sandbox. Agent Connection state
+alone says nothing about whether compute is running. By voice the User can start
+(including resume or first provision), pause (freeze memory) or stop (end
+processes) after hearing the consequences and confirming. Pause and stop require
+a running Sandbox and verified idle Agent work. Neither deletes files. A later
+Workspace request can wake it again. Storage charges may continue during sleep.
 
 Hanging up leaves runnable Prompt Turns working. Dogwalk keeps the current
 Sandbox awake while it can verify that work and protects it from routine
@@ -532,6 +558,8 @@ The Voice Frontend's request for Orchestrator help, carrying the recent call tra
 A Handoff carries each transcribed word once: the words since the previous Handoff, up to the moment the Voice Frontend asked. The Voice Frontend may ask at a pause in the middle of a request and not ask again for the rest, so what the caller goes on to say after a Handoff, before the Voice Frontend answers and with no newer Handoff, reaches the Orchestrator as that Handoff's **Continuation**, once the caller pauses. A Continuation belongs to its Handoff: it is usually a correction or the rest of the request, and is answered under the same Handoff.
 
 A line such as `Silence: 35s` is timing metadata on the next spoken words. It describes a gap between transcribed speech on either side. It cannot establish acoustic silence, intent, or consent, and never wakes the Orchestrator on its own.
+
+Caller words can interrupt a pending reply without producing a Handoff or Continuation. The Orchestrator may reconsider the withheld speech once per caller turn, without repeating an action. That interruption supplies no new request or authority. Respect deliberate waits.
 
 **Not:** A Prompt Turn or an Assignment. One Handoff may start several Prompt Turns or none. A Continuation is not a new Handoff: the Voice Frontend did not ask for it.
 

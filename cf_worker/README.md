@@ -75,7 +75,9 @@ carries in the $58.45 the Platform showed for November before the ledger existed
 
 Ask “What has this call cost so far?” or “How much of that was orchestration?”
 `current_call_cost` scopes the query to the attached Call SID. It sums recorded
-Orchestrator charges across models including prewarm, estimates GPT-Live from attached time with a
+Orchestrator charges across models including prewarm, separates `purpose: auditor`
+as `auditor_usd` with recorded `auditor_models` (excluded from `orchestrator_usd`,
+included once in the total), estimates GPT-Live from attached time with a
 floor of reported usage per leg, and adds a Twilio estimate. Assumptions:
 [US local inbound](https://www.twilio.com/en-us/voice/pricing/us) $0.0085 per
 minute plus $0.004 per SIP minute, [rounded up per leg](https://help.twilio.com/articles/223132307).
@@ -91,8 +93,17 @@ minutes from `voice_calls.started_at`. It sends a short spoken update through
 the Frontend, queues `call_notice` without waking the Orchestrator and records
 `voice.call_notice` for diagnostics. The Durable Object stores the latest notice
 minute with its Call SID for recovery. It prefers a pause for up to 30 seconds
-and defers during recording, playback and menus. Only the latest due notice is sent.
-The last includes the remaining time and how to continue. On each dial,
+and defers during recording, playback, explicit waits and menus. A requested
+wait can defer the first 55-minute warning by one keepalive; retries still
+respect the wait. Only the latest due notice is sent.
+`voice.call_notice.accepted` correlates the provider acknowledgment by event ID.
+`voice.call_notice.observed` is a heuristic: elapsed minutes, call and cost
+language in one output turn, plus callback wording for the final warning.
+Output deltas lack a command ID. Paraphrases can be missed and unrelated
+speech can match. A later keepalive can retry once at a pause if unobserved;
+the stored attempt count and observation survive recovery. Neither event
+proves handset playout.
+The last notice includes the remaining time and how to continue. On each dial,
 Twilio's `timeLimit` is the time left in the original hour. SIP setup and the
 closing TwiML message can add a few seconds. At expiry, recovery ends with a
 spoken explanation; a new telephone call gets its own hour.
@@ -133,6 +144,30 @@ always explicit, because a persistent Sandbox otherwise pauses after 300 seconds
 and `/etc/profile.d/dogwalk.sh` (for shells) alias it to `OPENAI_API_KEY`. The Worker sends
 only the name. Daytona's egress proxy substitutes the value into HTTPS headers, so the
 Sandbox holds a `dtns_` placeholder; see `../SANDBOX_AGENT_GATEWAY.md`.
+
+For a standalone request from a script, see the verified TLS client example in
+[`sandbox_opencode_agents.md`](../sandbox_opencode_agents.md), installed as the
+Agent's global instructions. The guest mount uses the guest key under the same
+alias. Prefer a readable runtime `SSL_CERT_FILE`, which can include a proxy
+trust root. If absent or unreadable use Debian's `ca-certificates` bundle.
+Fail closed on malformed roots or a failed handshake. Daytona's egress proxy
+can see the content even when TLS verifies. The offline SDK test checks CA
+selection and request construction with a mock transport. It cannot establish
+the live trust chain, which intermediary issued a particular certificate,
+credential substitution, model access or actual charges. Check presence of the
+alias, bundle readability, then the certificate error or HTTP status from the
+approved request. A trust failure alone does not identify an intermediary.
+No credential or network probe is required to construct the client with a
+synthetic placeholder. Agent Session accounting cannot price these requests.
+
+`inspect_sandbox` reads hosting without activation. `control_sandbox` uses the
+ordinary on-demand path for start/resume. Pause and stop check the projection,
+outstanding access credentials and the live Agent's active sessions, including
+other clients. A failed activity check blocks sleep. Shell jobs and established
+SSH connections can outlive credentials, and another client can start work
+after the check. Finish that work before confirming. A successful request can
+still be in progress: inspect again. Neither sleep operation changes the idle
+policy or prevents later Workspace use from waking the Sandbox.
 
 Root Sandbox creation also mounts the two Daytona project secrets named in
 `src/root_web_secrets.json`. Set each with exactly its listed allowed domain.
@@ -177,7 +212,8 @@ wall-clock deadline with `PATCH /sandboxes/{id}/lifecycle-policy` (`timeout_seco
 every twelve hours. The first alarm after reconstruction can renew both early.
 Never rely on WebSocket heartbeats for either clock.
 
-During a call the caller keeps the Sandbox awake. Otherwise check active membership,
+During a call, Workspace use or an explicit start keeps the Sandbox awake until
+hangup or an explicit pause or stop. Otherwise check active membership,
 the exact assignment, running provider state and OpenCode `/api/session/active`.
 After a disconnect or object restart, reconnect and reconcile from the Agent before
 renewing. Never automatically submit another prompt, answer a Permission Request,
@@ -282,6 +318,20 @@ reloads; stopping it mid-call would leave the caller without sessions while the
 object, still on old code, reconnects. `--no-deploy` performs
 only the refresh.
 
+Both `deploy.py` and `npm run deploy` use `deploy_voice.mjs` to stamp the
+voice bundle immediately before Wrangler runs. Keep the checkout still during
+the build. The stamp describes Git HEAD and tracked plus nonignored untracked
+changes across the repository. It does not attest dependencies, ignored assets,
+runtime configuration, the private Worker or the Sandbox image. Plain Wrangler
+builds have unknown source. Check locally with
+`WRANGLER_SEND_METRICS=false npm run deploy:voice -- --dry-run`.
+
+Loading `platform-self-knowledge` reads this voice instance's stamp and Worker
+version metadata, plus the last connection of the preceding distinct call
+among the User's twenty retained connection marks. Missing marks or older
+unstamped records cannot establish a comparison. Upload time and Git history
+do not establish rollout timing. No check contacts GitHub at call start.
+
 Refresh and patch operations skip active work. A skipped Sandbox may continue
 using the previous Worker until the turn ends and a later refresh runs.
 
@@ -302,6 +352,10 @@ exists: without either, no new Sandbox could be created.
 ## Caller ID and Vouches
 
 Validate Twilio before using `From`. Resolve the active User once, on insertion of the Voice Call. Denials and ended calls cannot become admitted calls on retry. Unknown, hidden or malformed numbers receive a spoken refusal before any Sandbox work. No separate voice enrollment, registration or fallback login exists. `list_vouches`, `vouch_for_number` and `retract_vouch` use the caller's live call binding. A Vouch creates no Sandbox until first call.
+
+`calling_line` is request-only. Choose `read`, `prefix`, `full` or `save` without supplying digits. Each action and each Vouch change runs alone in the first step that consumes a queue ending in the current caller Handoff, even if a Watch started the run. The host requests the complete question and stops the model loop. `readback_sent` records submission only. After an exact observed question and a separate affirmative Handoff the model must request the same action with confirmation. A failed exchange requires a fresh request. Ordinary web requests cannot substitute for this consent path. Reflected assistant audio stays excluded after a private send through voice session reset. See `ACCESS_THREAT_MODEL.md` for privacy, retention and recognition limits. `vouches_test.mjs` exercises the live transcript handlers, command submission, caller-only Auditor reviews and simulated searches offline.
+
+During a readback the host withholds ordinary speech. The next Handoff can reconsider the unsent reply from its receipt; no tool action or stored speech is replayed. Watches and Following retain their usual quiet-moment and expiry checks. A deferred call notice remains due. An urgent Finding can interrupt the exchange and invalidate consent. After an interrupted private response ordinary conversation can resume while transcript masking and the access and Sandbox guards remain active. If delivery cannot be verified, reconnect before requesting those actions.
 
 Dogwalk imposes no enrollment or inference spending cap. Provider quotas, available credit and concurrent Sandbox limits still apply. New Vouches fail closed until `GUEST_AGENT_SECRET = "DOGWALK_GUEST_OPENAI_API_KEY"` is enabled and the guest-capable image is ready. The Worker, GPT-Live and Orchestrator still share operator infrastructure. `ACCESS_THREAT_MODEL.md` lists residual risks.
 
@@ -399,6 +453,14 @@ Code Mode inputs and results, values may appear in retained conversation history
 - Notes: 256 per User, up to 16,000 characters each. `history.calls()` lists
   up to ten retained voice sessions; `history.read` pages through transcript
   entries. The Notebook survives Compaction and Sandbox replacement.
+- `localTime(zone, epochMs?)` uses the host's IANA rules and defaults to now.
+  It returns `date` (YYYY-MM-DD), `time` (HH:mm:ss), `offsetMinutes` east of
+  UTC (possibly fractional for historical local mean time) and the zone and
+  instant. Convert each instant separately across offset changes. To resolve a
+  wall time, start with its fields as UTC, subtract the zone offset in
+  milliseconds, then check the resulting local date and time. Try the offsets
+  on both sides of a transition. Ask if two instants match or the time was
+  skipped. Resolve a missing preference with a targeted Notebook search.
 - Web: up to 16 requests per live connection. Search, open a result, then use
   `web.current()` to read, find, or list links. The page cache ends on disconnect.
   Use `redirect: "manual"` and reject non-2xx replies. Workers rejects `"error"`
@@ -464,7 +526,29 @@ history. On rollover or reconnect seed the next review with bounded private
 notes and up to six seconds from the previous mix. Fresh legs start clean.
 The Auditor saves no audio in storage or timing logs. `auditor.review` reports dropped frames, seconds, latency,
 usage, continuation and cost (`orchestrator` spend, `purpose: auditor`).
-`auditor.finding` records disposition; read the actual `auditor_finding` in
+`auditor.finding` records disposition, recovery decision and Worker epoch
+milliseconds for review cutoff and Finding availability. A check-in needs
+the Auditor to report repeated likely missed speech, multiple active caller
+frames since the last words or active output, a complete window and a quiet
+line. The frame count rejects a lone peak; chunk duration varies and two
+frames can be one brief sound. Only the Auditor judges repeated speech.
+New words, active output or a fixture invalidate pending evidence.
+Only one check-in is offered until caller text returns. Explicit wait phrases
+and pound suppress it; new caller conversation releases the hold, including
+local chat. A live urgent Finding still wakes the Orchestrator even when
+check-ins are suppressed. Recognition and intent remain fallible.
+
+`Auditor.suppressOutput()` discards buffered mixed evidence and invalidates
+an in-flight review. All later reviews in that leg are caller-only. This
+disables quiet-line checks and assistant pronunciation or delivery judgments.
+Caller evidence, including a possible reversal of consent, can still reach
+the Orchestrator. Rejection cannot restore missing evidence. Only a new
+Auditor starts with both sides. Capture and transcript gates are separate.
+
+`node --test auditor_test.mjs`
+replays synthetic timing and scores a known tone with isolated blind and
+question-bearing inputs. This tests cutoff bookkeeping, not model accuracy.
+Read the actual `auditor_finding` in
 retained context. `auditor.failed` indicates a missed review. Check these
 on a short call after rollout. See `../auditory_probe.py` for paid codec
 and duration probes; the measured limit was 23:18 across all audio items.
@@ -499,7 +583,9 @@ three levels below home, with credential-free origin URLs),
 following `nextCursor`, keeping those inside `/home/daytona`),
 `load_persisted_session` (`session/resume` from the session's own directory,
 with a fresh Alias), `set_alias`, `close_managed_session` (`session/close`;
-history is kept), `restart_sandbox` (after the caller confirms aloud; shares
+history is kept), `inspect_sandbox` (read hosting without activation),
+`control_sandbox` (confirmed start/resume, pause or stop),
+`restart_sandbox` (after the caller confirms aloud; shares
 the menu's restart), `pair_browser`
 (see Paired Browser), plus call control), and answers through `brief`
 (`session.thinking.append`) and `say` (`session.commentary.append`). Events that
@@ -630,11 +716,15 @@ appends a neutral commentary telling the caller the Voice Agent is tidying its
 notes, and once its step is answered it snapshots the context and starts the
 Memory writer, a separate Responses request (same instructions, tools with
 `tool_choice: "none"`, pinned Memory, and context, ending in a
-`[write memory]` developer message; an over-long draft gets one
-`[condense memory]` request with only the draft). The writer runs off the
+`[write memory]` developer message). Target 8,000 characters. Above 12,000
+UTF-16 code units, retry with the draft and focus only, targeting 6,000 and
+then 4,000. Each prompt budgets half for open work. Record draft lengths,
+never draft contents or raw error bodies, in Compaction events. Empty,
+incomplete or still oversized output leaves the previous state intact.
+The writer runs off the
 Orchestrator's queue, so handoffs, harness events, and tools (`end_call` too)
 proceed meanwhile; call CAa3722805 waited 31.5 s to hang up behind a Memory
-written inline. When it finishes, the Memory version is stored and the cut
+written inline. One storage transaction saves the Memory version and the cut
 removes context only before the user message chosen from the snapshot (found by
 identity, so items added meanwhile stay), recording `orchestrator.compaction`
 or `orchestrator.compaction.failed`; a call still attached gets
@@ -669,10 +759,31 @@ for self-knowledge, `whiteboard-reference.md` for components and examples.
 Run `node --test voice_agent_skills_test.mjs` from `cf_worker/` to check the
 bundled Manual against the supported profiles.
 
+`VoiceSession.requestReadback(text, quoted?): boolean` is the Access delivery boundary.
+Use `quoted=true` for untrusted excerpts, encoded as a JSON string beneath
+fixed speech instructions. This separates instructions and data syntactically;
+verification remains necessary.
+True means a single immediate verbatim commentary request went to an open
+socket. False means unavailable or failed. It never queues or retries, and
+omits the text from outbound diagnostics. Access owns transcript and capture
+privacy, checking actual words, invalidation and separate subsequent assent.
+Never treat the return value or a provider acknowledgment as confirmation.
+
+When caller words invalidate a model reply during inference or playback
+without a new Handoff or pending Continuation, the Worker can reconsider
+speech once per caller turn. Only a turn number waits in RAM. The model
+gets a fixed interruption event with no quoted caller text. The Worker
+admits at most one `say` from this step, with no action or follow-up steps.
+Explicit waits and recording suppress it. Private readbacks never enter
+this path.
+
 Audio goes to the caller as GPT-Live output fixtures. There are no event
 sounds: an event reaches the caller as speech, from the Orchestrator it wakes,
 or for a discarded recording the fixed line "Recording discarded." The only
-tone is the recording beep (`RECORDING_BEEP` in `src/audio.ts`). `play_audio` renders a window of any Workspace audio or video file with
+tone is the recording beep. `RECORDING_START` in `src/audio.ts` joins
+prerecorded directions and beep in one fixture. Capture starts only after
+the mixer reports it played. Commentary and thinking are withheld throughout
+startup and recording. `play_audio` renders a window of any Workspace audio or video file with
 `ffmpeg` in the Sandbox. `start_recording` asks the Voice Frontend to stay quiet, buffers the
 caller audio GPT-Live reflects to the sideband, and saves a personal WAV in
 SQLite when the caller presses pound (star discards), after 20 s of

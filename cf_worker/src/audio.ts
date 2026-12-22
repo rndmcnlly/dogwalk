@@ -2,6 +2,7 @@ import prompt_menu from "../menu_prompts/menu.pcm";
 import prompt_menu_restart_confirm from "../menu_prompts/menu_restart_confirm.pcm";
 import prompt_menu_restarting from "../menu_prompts/menu_restarting.pcm";
 import prompt_menu_back from "../menu_prompts/menu_back.pcm";
+import recordingDirections from "../menu_prompts/recording.pcm";
 export interface Blip { hz: number; at: number; ms: number } // at and ms in milliseconds
 export function sineBlips(notes: Blip[], peak: number, rate: number): Int16Array {
   const end = Math.max(...notes.map((note) => note.at + note.ms));
@@ -45,7 +46,11 @@ export function prompt(name: PromptName): Clip {
 
 // The voicemail beep before a recording: C6 rising to F6, a little below speech.
 const beep = sineBlips([{ hz: 1046.5, at: 0, ms: 72 }, { hz: 1396.9, at: 72, ms: 120 }], 2200, SAMPLE_RATE);
-export const RECORDING_BEEP: Clip = { base64: toBase64(new Uint8Array(beep.buffer)), seconds: beep.length / SAMPLE_RATE };
+// One mixer operation: no commentary can slip between directions and beep.
+const recordingStart = new Uint8Array(recordingDirections.byteLength + beep.byteLength);
+recordingStart.set(new Uint8Array(recordingDirections));
+recordingStart.set(new Uint8Array(beep.buffer), recordingDirections.byteLength);
+export const RECORDING_START = pcmClip(recordingStart.buffer);
 
 // A tenth of a second of silence: playing any fixture cuts off the model's speech.
 export const SILENCE: Clip = { base64: toBase64(new Uint8Array(SAMPLE_RATE / 5)), seconds: 0.1 };

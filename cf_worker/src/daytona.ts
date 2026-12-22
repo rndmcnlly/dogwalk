@@ -136,6 +136,11 @@ export async function restartSandbox(env: Env, id: string): Promise<void> {
   await daytonaFetch(env, `${sandboxPath(id)}/restart`, { method: "POST" });
 }
 
+/** Acceptance is not completion. Read the provider state again before reporting sleep. */
+export async function sleepSandbox(env: Env, id: string, action: "pause" | "stop"): Promise<void> {
+  await daytonaFetch(env, `${sandboxPath(id)}/${action}`, { method: "POST" });
+}
+
 /** Independent of the wall-clock limit. A preview socket alone is insufficient. */
 export async function resetIdleTimer(env: Env, id: string): Promise<void> {
   await daytonaFetch(env, `${sandboxPath(id)}/reset-idle-timer`, { method: "POST" });

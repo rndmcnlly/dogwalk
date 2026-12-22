@@ -8,13 +8,18 @@ import { fileURLToPath } from "node:url";
 const frame = (v = 3000) => new Uint8Array(new Int16Array(4800).fill(v).buffer);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test("VoiceSession routes both sides and queues only urgent Findings with wake", async t => {
+async function voiceClass() {
   const bundle = await build({
     entryPoints: [fileURLToPath(new URL("./src/voice_session.ts",import.meta.url))],
     bundle:true,write:false,platform:"node",format:"esm",
     loader:{".md":"text",".pcm":"binary",".html":"text",".txt":"text"},
   });
   const {VoiceSession} = await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+  return VoiceSession;
+}
+
+test("VoiceSession routes both sides and queues only urgent Findings with wake", async t => {
+  const VoiceSession = await voiceClass();
   t.mock.timers.enable({apis:["Date","setTimeout"],now:100000});
   const env = {AUDITOR_MODEL:"gpt-6.3-astra",ORCHESTRATOR_API_KEY:"test"};
   const voice = new VoiceSession({blockConcurrencyWhile(){},waitUntil(){}},env);
@@ -65,6 +70,160 @@ function setup(t, review) {
   }, async (f, trigger) => findings.push({...f,trigger}), reason => failures.push(reason));
   return {a, findings, windows, failures};
 }
+
+test("offline blind vs prompted: same tone, isolated histories, delayed availability", async t => {
+  // A synthetic acoustic control, not a model benchmark. Count an injected
+  // tone by zero crossings without ever supplying its name or expected count
+  // to the blind listener. A question can precede delivery of either result.
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:100000});
+  const tone = new Uint8Array(Int16Array.from({length:4800},(_,i)=>8000*Math.sin(i*Math.PI/12)).buffer);
+  const scores = [];
+  for (const prompted of [false,true]) {
+    const review = Promise.withResolvers();
+    const a = new Auditor({close(){}, async review(w) {
+      assert.deepEqual(w.notes,[]);
+      assert.equal(w.transcript.includes("tone"),prompted);
+      const bytes = Buffer.from(w.audio,"base64");
+      const samples = new Int16Array(bytes.buffer,bytes.byteOffset,bytes.length/2);
+      const rises = samples.filter((v,i)=>i && v>0 && samples[i-1]<=0).length;
+      await review.promise;
+      return JSON.stringify({kind:"finding",text:`${Math.round(rises/w.seconds)} Hz`});
+    }},async f=>scores.push(f),()=>assert.fail());
+    a.audio("caller",tone,Date.now());
+    const question = Date.now()+1;
+    if (prompted) {
+      t.mock.timers.tick(1);
+      a.words("caller","Did you hear a tone?");
+    }
+    a.handoff();
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(1);
+    if (!prompted) a.words("caller","Did you hear a tone?");
+    t.mock.timers.tick(1);
+    review.resolve();
+    await tick();
+    const f = scores.at(-1);
+    assert.equal(f.input_cutoff_ms >= question,prompted);
+    assert.ok(f.available_ms > question);
+    assert.ok(Math.abs(parseInt(f.text)-1000)<=5);
+    a.cancel();
+  }
+  assert.equal(scores.length,2);
+});
+
+test("offline recovery replay: waits, noisy line, repeated speech, interruption and hangup", async t => {
+  const VoiceSession = await voiceClass();
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:100000});
+  const events = [], decisions = [];
+  const v = new VoiceSession({blockConcurrencyWhile(){},waitUntil(){}},
+    {AUDITOR_MODEL:"gpt-6.3-astra",ORCHESTRATOR_API_KEY:"test"});
+  Object.assign(v,{liveAttached:true, liveSessionId:"leg",live:{readyState:WebSocket.OPEN},
+    record:(type,d)=>{if(type==="auditor.finding") decisions.push(d.decision)},
+    recordSpend(){},timing(){},scheduleTranscriptSave(){},
+    orchestratorEvent:async (text,wake)=>events.push({wake,...JSON.parse(text.slice(18))})});
+  v.startAuditor();
+  let count=0, disposition;
+  v.auditor.listener.review=async()=>JSON.stringify({kind:"finding",text:`uncertain ${count++}`,...disposition});
+  async function window(result={}, interrupt) {
+    disposition=result;
+    for (let i=0;i<2;i++) v.auditor.audio("caller",frame(),Date.now());
+    t.mock.timers.tick(30000);
+    interrupt?.();
+    await tick();
+  }
+  const missed={missed_speech:true};
+  v.appendTranscript("caller",{delta:"Please wait silently."});
+  await window(missed);
+  v.appendTranscript("caller",{delta:" I'm back."});
+  await window({kind:"silent"});
+  assert.equal(events.length,1); // level alone never wakes
+  await window(missed);
+  await window(missed);
+  v.appendTranscript("caller",{delta:" Hello."});
+  await window(missed,()=>v.auditor.words("caller","new words"));
+  await window(missed,()=>v.auditor.audio("voice",frame(),Date.now()));
+  await window(missed,()=>{v.recording={}});
+  v.recording=null;
+  await window(missed);
+  disposition={...missed,kind:"urgent"};
+  v.auditor.audio("caller",frame(),Date.now());
+  await v.auditor.finish();
+  assert.deepEqual(decisions,["waiting","check_in","already_checked","insufficient_or_stale",
+    "insufficient_or_stale","busy","check_in","ended"]);
+  assert.deepEqual(events.map(e=>e.wake),[false,true,false,false,false,false,true,false]);
+  assert.deepEqual(events.map(e=>e.check_in),events.map(e=>e.wake));
+});
+
+test("busy and waiting suppress check-ins but never silence a live urgent reversal",async t=>{
+  const VoiceSession=await voiceClass();
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:100000});
+  const logged=[];
+  const v=new VoiceSession({blockConcurrencyWhile(){},waitUntil(){}},
+    {AUDITOR_MODEL:"gpt-6.3-astra",ORCHESTRATOR_API_KEY:"test"});
+  Object.assign(v,{liveAttached:true,liveSessionId:"leg",live:{readyState:WebSocket.OPEN},
+    record:(type,d)=>{if(type==="auditor.finding") logged.push([d.decision,d.wake])},
+    orchestratorEvent:async()=>{}});
+  v.startAuditor();
+  let kind="finding";
+  v.auditor.listener.review=async()=>JSON.stringify({kind,missed_speech:true,text:`uncertain ${logged.length}`});
+  async function review() {
+    for(let i=0;i<2;i++) v.auditor.audio("caller",frame(),Date.now());
+    t.mock.timers.tick(30000);
+    await tick();
+  }
+  v.orchestrating=true;
+  await review();
+  assert.equal(v.urgentRevision,0);
+  kind="urgent";
+  await review();
+  v.orchestrating=false;
+  v.silenceRequested=true;
+  await review();
+  assert.deepEqual(logged,[["busy",false],["busy",true],["waiting",true]]);
+  assert.equal(v.urgentRevision,2);
+  assert.equal(v.checkedIn,false);
+  v.stopAuditor();
+});
+
+test("private delivery invalidates mixed windows and keeps only caller evidence until a fresh leg",async t=>{
+  const stale=Promise.withResolvers();
+  const {a,findings,windows}=setup(t,w=>w.caller_only
+    ? '{"kind":"urgent","text":"possible caller reversal","missed_speech":true}' : stale.promise);
+  a.audio("voice",frame(),Date.now());
+  a.handoff();
+  t.mock.timers.tick(0);
+  a.words("voice","buffered");
+  a.audio("voice",frame(),Date.now());
+  a.suppressOutput();
+  stale.resolve('{"kind":"urgent","text":"stale mixed window"}');
+  await tick();
+  a.words("voice","late output");
+  a.audio("voice",frame(9000),Date.now());
+  t.mock.timers.tick(30000);
+  assert.equal(windows.length,1);
+  assert.deepEqual(findings,[]);
+  a.audio("caller",frame(),Date.now());
+  a.suppressOutput();
+  a.words("caller","stop");
+  for(let i=0;i<2;i++) a.audio("caller",frame(),Date.now());
+  a.audio("voice",frame(9000),Date.now());
+  t.mock.timers.tick(30000);
+  await tick();
+  assert.equal(windows[1].caller_only,true);
+  assert.equal(windows[1].transcript,"caller: stop");
+  assert.equal(windows[1].seconds,.6);
+  assert.equal(findings.length,1);
+  assert.equal(findings[0].kind,"urgent");
+  assert.equal(findings[0].caller_only,true);
+  assert.equal(findings[0].quiet_tail,false);
+  a.cancel();
+  const fresh=new Auditor({review:async w=>{windows.push(w);return '{"kind":"silent"}'},close(){}},async()=>{},()=>assert.fail());
+  fresh.words("voice","new leg");
+  fresh.audio("voice",frame(),Date.now());
+  await fresh.finish();
+  assert.equal(windows.at(-1).caller_only,false);
+  assert.equal(windows.at(-1).transcript,"voice: new leg");
+});
 
 test("silence, mix, accelerated review, cooldown, urgent and deferred Findings", async t => {
   const {a, findings, windows} = setup(t, w => w.trigger === "handoff"

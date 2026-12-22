@@ -15,7 +15,15 @@ audio and text can cross window boundaries, gaps and overlaps may be artifacts. 
 telephone playout. Do not quote secrets, codes or phone numbers. Avoid repeating old findings.
 Return exactly one JSON object. Usually {"kind":"silent"}. For material new evidence use
 {"kind":"finding","text":"brief observation with uncertainty"}. Only use kind "urgent" when
-a consequential misunderstanding or breakdown needs attention now. Optional "note" is a short
+a consequential misunderstanding or breakdown needs attention now, especially possible
+reversals of consent. For repeated likely attempts at speech at the END of this window
+with no corresponding words and no reply, add "missed_speech":true to a Finding.
+Do not mark isolated sounds, wind, silence, deliberate waiting or a listening exercise.
+This review has transcript and conversation context. Do not claim blind detection.
+When caller_only is true, assistant output is unavailable by design. Evaluate only
+caller evidence. Never infer absent replies, assistant errors or a stalled call
+from the missing side. Omit missed_speech. Flag consequential caller reversals.
+Optional "note" is a short
 private observation worth remembering across windows (e.g. a recurring discrepancy).`;
 
 type Trigger = "routine" | "handoff" | "correction" | "end";
@@ -23,8 +31,12 @@ type Role = "caller" | "voice";
 type Frame = { role: Role; at: number; pcm: Int16Array; mediaMs?: number };
 export type Review = {
   trigger: Trigger; seconds: number; transcript: string; audio: string; notes: string[]; dropped: number;
+  input_cutoff_ms: number; caller_only: boolean;
 };
-export type Finding = { kind: "finding" | "urgent"; text: string };
+export type Finding = {
+  kind: "finding" | "urgent"; text: string; input_cutoff_ms: number; available_ms: number;
+  missed_speech: boolean; quiet_tail: boolean; latest_handoff?: string; caller_only: boolean;
+};
 export interface Listener {
   review(window: Review): Promise<string>;
   close(): void;
@@ -86,6 +98,10 @@ export class Auditor {
   private running?: Promise<void>;
   private ended = false;
   private cancelled = false;
+  private unmatchedFrames = 0;
+  private activity = 0;
+  private callerOnly = false;
+  private latestHandoff?: string;
   private listener: Listener;
   private deliver: (finding: Finding, trigger: Trigger) => Promise<void>;
   private failed: (trigger: Trigger) => void;
@@ -97,7 +113,7 @@ export class Auditor {
   }
 
   audio(role: Role, bytes: Uint8Array, at: number, mediaMs?: number) {
-    if (this.ended || bytes.length < 6 || bytes.length > 48000 || bytes.length % 2) return;
+    if (this.ended || (this.callerOnly && role === "voice") || bytes.length < 6 || bytes.length > 48000 || bytes.length % 2) return;
     const pcm = narrow(new Int16Array(bytes.buffer, bytes.byteOffset, bytes.length/2));
     this.frames.push({ role, pcm, at, mediaMs: role === "voice" && Number.isSafeInteger(mediaMs) ? mediaMs : undefined });
     this.samples += pcm.length;
@@ -108,12 +124,38 @@ export class Auditor {
       if (this.active) this.dropped++;
     }
     // Keep a little pre-roll through dead air, without paying to analyze silence.
-    if (!this.active && pcm.some(s => Math.abs(s) > 500)) this.activate();
+    if (pcm.some(s => Math.abs(s) > 500)) {
+      if (role === "caller") this.unmatchedFrames++;
+      else this.interrupt();
+      if (!this.active) this.activate();
+    }
     if (!this.active && this.frames.length > 12) this.samples -= this.frames.shift()!.pcm.length;
   }
 
+  // A new word, reflected speech or a mode change invalidates an in-flight
+  // recovery candidate, including when receipt timestamps tie.
+  interrupt() {
+    this.activity++;
+    this.unmatchedFrames = 0;
+  }
+
+  // A private readback can surface in delayed output packets with no safe
+  // end marker. The rest of this leg cannot establish silence on that side.
+  suppressOutput() {
+    if (this.callerOnly) return;
+    this.callerOnly = true;
+    this.interrupt();
+    clearTimeout(this.timer);
+    this.pending = undefined;
+    this.active = false;
+    this.frames = [];
+    this.lines = [];
+    this.samples = this.dropped = 0;
+  }
+
   words(role: Role, text: string) {
-    if (this.ended || !text) return;
+    if (this.ended || (this.callerOnly && role === "voice") || !text) return;
+    this.interrupt();
     const prev = this.lines.at(-1);
     if (prev?.role === role) prev.text = (prev.text + text).slice(-4000);
     else this.lines.push({role, text: text.slice(-4000)});
@@ -129,7 +171,8 @@ export class Auditor {
     this.schedule("routine", 30_000);
   }
 
-  handoff() {
+  handoff(id?: string) {
+    this.latestHandoff = id;
     if (this.active && !this.ended && Date.now() - this.last >= 10_000) this.schedule("handoff", 0);
   }
 
@@ -160,13 +203,19 @@ export class Auditor {
     this.active = false;
     this.last = Date.now();
     const frames = this.frames.splice(0);
+    const activity = this.activity;
+    const latest_handoff = this.latestHandoff;
+    const tail = this.unmatchedFrames >= 2;
+    this.unmatchedFrames = 0;
     const dropped = this.dropped;
     this.dropped = 0;
     this.samples = 0;
     const transcript = this.lines.splice(0).map(l => `${l.role}: ${l.text}`).join("\n").slice(-12000);
     try {
-      const raw = await this.listener.review({ ...mix(frames), trigger, transcript, dropped, notes: [...this.notes] });
-      if (this.cancelled) return;
+      const input_cutoff_ms = this.last;
+      const caller_only = this.callerOnly;
+      const raw = await this.listener.review({ ...mix(frames), trigger, transcript, dropped, notes: [...this.notes], input_cutoff_ms, caller_only });
+      if (this.cancelled || caller_only !== this.callerOnly) return;
       const result = JSON.parse(raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
       if (!["silent", "finding", "urgent"].includes(result.kind)) throw Error("Invalid disposition");
       if (result.kind !== "silent") {
@@ -174,7 +223,9 @@ export class Auditor {
         const text = result.text.trim().slice(0, 600);
         if (!this.notes.includes(text)) {
           this.notes.push(text);
-          await this.deliver({kind: result.kind, text}, this.ended ? "end" : trigger);
+          await this.deliver({kind: result.kind, text, input_cutoff_ms, latest_handoff, available_ms: Date.now(),
+            caller_only, missed_speech: result.missed_speech === true,
+            quiet_tail: !caller_only && tail && !dropped && activity === this.activity}, this.ended ? "end" : trigger);
         }
       }
       if (typeof result.note === "string" && result.note.trim()) this.notes.push(result.note.trim().slice(0, 300));
@@ -230,7 +281,7 @@ export function auditorListener(env: Env, metered: (model: string, usage: unknow
           audio(reference),
         ] : []),
         {type:"input_text", text: JSON.stringify({trigger: window.trigger, transcript: window.transcript,
-          missing_audio_frames: window.dropped,
+          missing_audio_frames: window.dropped, caller_only:window.caller_only,
           prior_observations: seconds ? undefined : window.notes})},
         audio(window.audio),
       ]};
@@ -239,11 +290,11 @@ export function auditorListener(env: Env, metered: (model: string, usage: unknow
         input: [{role:"developer", content: instructions}, turn],
       }, [], undefined).catch(error => {
         if (error?.usage) metered(endpoint.model, error.usage, {trigger: window.trigger, failed:true,
-          dropped: window.dropped, seconds:window.seconds, ms:Date.now()-start});
+          input_cutoff_ms:window.input_cutoff_ms, dropped: window.dropped, seconds:window.seconds, ms:Date.now()-start});
         throw error;
       });
       metered(endpoint.model, result.usage, {trigger: window.trigger, seconds: window.seconds,
-        dropped: window.dropped, ms: Date.now()-start, continued});
+        input_cutoff_ms:window.input_cutoff_ms, dropped: window.dropped, ms: Date.now()-start, continued});
       if (closed) return "";
       if (!seconds && reference) seconds += 6;
       seconds += window.seconds;

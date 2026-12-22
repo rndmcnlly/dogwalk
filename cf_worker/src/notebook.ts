@@ -1,6 +1,8 @@
 // Private to one VoiceSession. KV lives alongside the User's Memory, so the
 // existing forget operation also erases Notes. Compaction never touches them.
 export const NOTE_TYPES = `
+/** Local calendar and clock at an instant (default now). IANA zone; offset minutes east of UTC, possibly fractional historically. */
+declare function localTime(zone: string, epochMs?: number): {zone:string; epochMs:number; date:string; time:string; offsetMinutes:number};
 interface Note { id: string; title: string; text: string; created: string; updated: string; revision: number }
 interface Excerpt { role: "caller" | "voice"; text: string; startMs: number; endMs: number; silenceBeforeSeconds?: number }
 interface Conversation { ended: string; count: number; preview: string }
@@ -22,6 +24,9 @@ declare const history: {
 };`
 
 export const NOTE_PRELUDE = `
+function localTime(zone, epochMs) {
+  return epochMs === undefined ? __call("clock.local", zone) : __call("clock.local", zone, epochMs);
+}
 const notebook = {
   search: (q = "", offset = 0) => __call("notes.search", q, offset),
   get: id => __call("notes.get", id),
@@ -53,6 +58,29 @@ function date(value: unknown, fallback: number): number {
   const ms = Date.parse(field(value, 40));
   if (!Number.isFinite(ms)) throw Error("Use an ISO date or timestamp");
   return ms;
+}
+
+// An instant identifies one side of a repeated local hour. Never parse an
+// ambiguous wall time or infer a location from the caller's number.
+export function localTime(args: unknown[]) {
+  const zone = field(args[0], 80);
+  const epochMs = args.length === 1 ? Date.now() : args[1];
+  if (args.length > 2 || typeof epochMs !== "number" || !Number.isSafeInteger(epochMs) ||
+      epochMs < Date.UTC(1000, 0) || epochMs >= Date.UTC(9999, 11, 31))
+    throw Error("Use epoch milliseconds for a supported instant");
+  if (!/^(?:UTC|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+)$/.test(zone)) throw Error("Use an IANA time zone or UTC");
+  let formatter;
+  try {
+    formatter = new Intl.DateTimeFormat("en-US", { timeZone: zone, year:"numeric", month:"2-digit",
+      day:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23" });
+  } catch {
+    throw Error("Unknown IANA time zone");
+  }
+  const p = Object.fromEntries(formatter.formatToParts(epochMs).map(part => [part.type, part.value]));
+  const date = `${p.year.padStart(4,"0")}-${p.month}-${p.day}`;
+  const time = `${p.hour}:${p.minute}:${p.second}`;
+  const offsetMinutes = (Date.parse(`${date}T${time}Z`) - Math.floor(epochMs / 1000) * 1000) / 60000;
+  return {zone, epochMs, date, time, offsetMinutes};
 }
 
 const excerpt = ({ role, text, startMs, endMs, silenceBeforeSeconds }: Excerpt) =>
