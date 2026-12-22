@@ -40,7 +40,7 @@ AUDITOR_MODEL = "gemini-helium"
 DOGWALK_MONTHLY_BUDGET_USD = "80"
 PUBLIC_ORIGIN = "https://dogwalk.tools"
 # The Daytona image (build_sandbox_image.py) Sandboxes boot from, and the region holding it.
-DAYTONA_IMAGE = "dogwalk-agent-20261221-v1"
+DAYTONA_IMAGE = "dogwalk-agent-20261221-v2"
 DAYTONA_REGION = "us-east-ash-1"
 # The Daytona project secret Sandboxes get, which is also their variable's name; it holds the
 # OpenAI key dogwalk-sandbox-agents in the Dogwalk project. The image aliases it to OPENAI_API_KEY.

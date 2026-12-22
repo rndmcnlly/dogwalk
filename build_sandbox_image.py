@@ -16,7 +16,7 @@ from daytona.v2 import ImageBuilder, NotFoundError
 
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_NAME = "dogwalk-agent-20261221-v1"
+DEFAULT_NAME = "dogwalk-agent-20261221-v2"
 REGION = "us-east-ash-1"  # an image builds in one home region, so Sandboxes are created there too
 OPENCODE_VERSION = "2.2.7"
 # Also what `deploy.py --patch-sandboxes` installs into an existing Sandbox with another version.
@@ -55,7 +55,7 @@ SERVICE_CHECK = (
 
 # Repository files the image owns: (source, Sandbox path, mode). `deploy.py
 # --patch-sandboxes` brings existing Sandboxes up to date from this same list, so
-# changing one of these files rarely needs a new image or a replaced Sandbox.
+# existing assignments can keep their disk. Fresh assignments need a new image.
 # Packages, binaries (OpenCode itself), and image settings are not covered.
 IMAGE_FILES = (
     ("sandbox_agent_gateway.py", "/opt/dogwalk/sandbox_agent_gateway.py", "755"),
