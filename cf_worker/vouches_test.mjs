@@ -87,6 +87,7 @@ const bundle = await build({ entryPoints:["src/voice_session.ts"], bundle:true, 
 const { VoiceSession } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 const { WalkerWeb } = await import("./src/walker_web.ts");
 const sent = [], events = [], searches = [], notes = new Map();
+const commands = [], diagnostics = [];
 globalThis.fetch = async (url,init) => {
   assert.equal(url,"https://api.tavily.com/search");
   assert.equal(init.redirect,"manual");
@@ -96,8 +97,16 @@ globalThis.fetch = async (url,init) => {
 const session = Object.assign(Object.create(VoiceSession.prototype), {
   userId:1, identityHash:"root", phone:phone(1), callSid:"call1", liveSessionId:"session",
   callerTurn:0, liveAttached:true, env:{...env,TAVILY_API_KEY:"fake"}, heard:[], transcript:[], delegations:new Set(),
-  timing(){}, scheduleTranscriptSave(){}, async record(){}, async orchestratorEvent(text){events.push(text)},
-  async callerCountry(){return "US"}, requestReadback(text){sent.push(text); return !this.busy},
+  timing(name,detail){if(name==="live.sent") diagnostics.push(detail)}, scheduleTranscriptSave(){},
+  async record(name,detail){if(name==="voice.live.command.rejected") diagnostics.push(detail)},
+  async orchestratorEvent(text){events.push(text)}, async callerCountry(){return "US"},
+  liveEventSequence:0, speechRevision:0, heldAppends:[],
+  live:{readyState:WebSocket.OPEN,send(data){
+    if (session.busy) throw Error("send failed");
+    const command = JSON.parse(data);
+    commands.push(command);
+    sent.push(command.content.slice(command.content.indexOf(": ")+2));
+  }},
   state:{storage:{transaction:fn => fn({list:()=>notes,put:(k,v)=>notes.set(k,v)})}},
   web:new WalkerWeb(), liveCommands:new Map(), stopTalking(){}, activeIdentity:async()=>true,
   async requireAgent(){}, async beginPromptTurn(){throw Error("unexpected Agent dispatch")},
@@ -139,8 +148,24 @@ await session.receiveKeypad("#");
 await handoff("Yes");
 await assert.rejects(change(true), /consent/);
 await request();
-session.liveCommands.set("readback",{type:"session.commentary.append"});
-await live({type:"error",client_event_id:"readback",error:{message:"rejected"}});
+const rejected = commands.at(-1);
+assert.equal(rejected.type,"session.commentary.append");
+assert(rejected.content.includes(question));
+assert(session.liveCommands.get(rejected.event_id).privateSpeech);
+assert.equal(diagnostics.at(-1).chars,undefined);
+assert.equal(diagnostics.at(-1).content_text,undefined);
+session.capture = {append:m=>diagnostics.push(m)};
+await live({type:"error",client_event_id:rejected.event_id,error:{message:question,code:question}});
+session.capture = undefined;
+assert.equal(session.pendingAccess,null);
+assert.equal(diagnostics.at(-1).message,"Readback rejected");
+assert.equal(diagnostics.at(-1).code,null);
+assert(!JSON.stringify(diagnostics).includes(question));
+await request();
+await live({type:"error",error:{message:question}});
+assert.equal(session.pendingAccess,null);
+assert.equal(session.liveError,"private readback");
+session.liveError = undefined;
 voice(question);
 await handoff("Yes");
 await assert.rejects(change(true), /consent/);
@@ -169,6 +194,11 @@ await assert.rejects(change(true,2,"vouch_for_number",previous), /superseded/);
 session.busy = true;
 await assert.rejects(request(),/not sent/);
 session.busy = false;
+assert.equal(session.pendingAccess,null);
+session.menu = true;
+assert.equal(session.requestReadback(question),false);
+assert.deepEqual(session.heldAppends,[]);
+session.menu = false;
 voice(question);
 await handoff("Yes");
 await assert.rejects(change(true),/consent/);
@@ -214,6 +244,13 @@ assert.deepEqual(leaked,[]);
 session.capture = session.auditor = undefined;
 session.timing = ()=>{};
 await handoff("Thanks");
+// A late rejection still references the private command after the speech guard closes.
+assert.equal(session.privateSpeech,undefined);
+session.capture = {append:m=>diagnostics.push(m)};
+await live({type:"error",error:{client_event_id:commands.at(-1).event_id,message:sent.at(-1)}});
+session.capture = undefined;
+assert.equal(diagnostics.at(-1).message,"Readback rejected");
+assert(!JSON.stringify(diagnostics).includes(speakablePhone(phone(1))));
 assert(!JSON.stringify([receipt,events,session.transcript,session.heard]).includes(speakablePhone(phone(1))));
 assert.equal(searches.length,0);
 for (const input of ["202-555", "two zero two five five five", "%32%30%32%35%35%35",phone(1)])

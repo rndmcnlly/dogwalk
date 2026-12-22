@@ -2107,7 +2107,8 @@ export class VoiceSession {
       : typeof message.error?.client_event_id === "string" ? message.error.client_event_id : undefined;
     const command = clientEventId ? this.liveCommands.get(clientEventId) : undefined;
 
-    const privateDelivery = Boolean(this.privateSpeech || command?.privateSpeech);
+    const privateDelivery = Boolean(this.privateSpeech || command?.privateSpeech ||
+      (message.type === "error" && !command && this.pendingAccess));
     if (!privateDelivery) this.capture?.append(message, receivedMs);
     // Never put audio payloads or arbitrary provider data in diagnostics. Provider offsets are in
     // the voice session's media clock, not Unix time or evidence of PSTN playout.
@@ -2182,7 +2183,7 @@ export class VoiceSession {
         await this.cleanupVoice("live session closed");
         break;
       case "error":
-        if (!clientEventId || command?.type === "session.commentary.append") this.pendingAccess = null;
+        if (!command || command.type === "session.commentary.append") this.pendingAccess = null;
         if (this.fixture && clientEventId === this.fixture.eventId) {
           this.fixture.done("rejected", String(message.error?.message ?? "unknown"));
           break;
@@ -2195,7 +2196,7 @@ export class VoiceSession {
             message: privateDelivery ? "Readback rejected" : String(message.error?.message ?? "unknown") });
           break;
         }
-        this.liveError = this.privateSpeech ? "private readback" : String(message.error?.message ?? "unknown");
+        this.liveError = privateDelivery ? "private readback" : String(message.error?.message ?? "unknown");
         await this.record("voice.live.error", { message: this.liveError });
         break;
     }
