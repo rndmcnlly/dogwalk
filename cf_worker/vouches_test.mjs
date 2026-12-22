@@ -131,6 +131,33 @@ const request = async () => {
   return sent.at(-1);
 };
 const question = vouchQuestion("vouch_for_number",phone(2));
+// Separate model steps can share a Handoff. Neither kind of approval can be
+// used to open another kind of question or to trigger a voice restart.
+session.sandboxId = "box";
+session.inspectSandbox = async()=>({status:"running"});
+session.runningTurns = ()=>[];
+let restarts = 0;
+session.restartSandbox = ()=>{restarts++};
+const hosting = () => session.controlSandbox({action:"stop",confirmed:false},session.callerTurn,()=>{});
+const denyRestart = async () => {
+  const result = await session.executeOrchestratorToolInner({name:"restart_sandbox",arguments:"{}"},session.callerTurn);
+  assert.match(result.error,/separate request/);
+  assert.equal(restarts,0);
+};
+await handoff("Stop the Sandbox.");
+const stop = await hosting();
+await assert.rejects(change(false),/separate access request/);
+voice(stop.question);
+await handoff("Yes");
+await denyRestart();
+await assert.rejects(change(true),/separate access request/);
+assert.equal(lookup(2),undefined);
+await request();
+await assert.rejects(hosting(),/separate Sandbox request/);
+voice(question);
+await handoff("No");
+await denyRestart();
+await assert.rejects(hosting(),/separate Sandbox request/);
 for (const [speech,answer,overlap] of [
   ["","Yes"], [question,"No."], [question,"Cancel"], [question,"Maybe"], [question,"Yes, wait"], [question,"Yes",70],
   [question,"Yes?"], [question+" Or something else?","Yes"], ["Never "+question,"Yes"],
@@ -209,6 +236,8 @@ voice(question.slice(0,20));
 voice(question.slice(20)+" I need your yes or no.");
 await handoff("Yes.");
 assert((await change(true)).ok);
+await denyRestart();
+await assert.rejects(hosting(),/separate Sandbox request/);
 await assert.rejects(change(true),/consent/);
 
 const line = (action,confirmed=false,extra={}) => session.manageLine({action,confirmed,...extra},session.callerTurn,()=>{});
@@ -233,6 +262,8 @@ await assert.rejects(line("full",true),/consent/);
 await ask("read");
 await handoff("Yes");
 const receipt = await line("read",true);
+await denyRestart();
+await assert.rejects(hosting(),/separate Sandbox request/);
 assert(sent.at(-1).includes(speakablePhone(phone(1))));
 const leaked = [];
 session.capture = {append:m=>leaked.push(m)};

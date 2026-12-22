@@ -370,6 +370,8 @@ The filesystem scope made available to an Agent Session: its working directory, 
 
 **Context:** Agent Hosting
 
+An answer to a Vouch or calling line question cannot authorize a Sandbox change, and an answer about Sandbox hosting cannot authorize an access operation. Keep these questions separate through the answering Handoff, including any later tool calls in that Handoff. A voice restart needs its own request and confirmation.
+
 An optional execution and security boundary around Agents, processes, files, network access, and credentials. Daytona is one possible sandbox provider.
 
 The Root Sandbox can use operator-funded web services directly. A Vouch grants a separate Workspace and does not convey that authority.

@@ -949,6 +949,9 @@ export class VoiceSession {
   private userId: number | null = null;
   private pendingAccess: Readback | null = null;
   private accessRequestTurn = -1;
+  // A model can issue more tools after consuming an answer in the same Handoff.
+  // Keep that answer bound to its original operation even after clearing pending state.
+  private consentTurn?: { turn: number; kind: "access" | "hosting" };
   private privateSpeech?: PrivateSpeech;
   private lineExcerpt?: string;
   private callerTurn = 0;
@@ -2183,7 +2186,10 @@ export class VoiceSession {
         await this.cleanupVoice("live session closed");
         break;
       case "error":
-        if (!command || command.type === "session.commentary.append") this.pendingAccess = null;
+        if (!command || command.type === "session.commentary.append") {
+          this.pendingAccess = null;
+          this.pendingHosting = null;
+        }
         if (this.fixture && clientEventId === this.fixture.eventId) {
           this.fixture.done("rejected", String(message.error?.message ?? "unknown"));
           break;
@@ -2290,6 +2296,7 @@ export class VoiceSession {
 
   private async receiveKeypad(key: string): Promise<void> {
     this.pendingAccess = null;
+    this.pendingHosting = null;
     this.accessRequestTurn = -1;
     await this.record("voice.keypad", { key });
     if (this.recording) {
@@ -3628,6 +3635,8 @@ export class VoiceSession {
   }
 
   private async controlSandbox(args: Record<string, unknown>, turn: number, checkRequest: () => void) {
+    if (this.privateSpeech || this.pendingAccess || (this.consentTurn?.turn === turn && this.consentTurn.kind === "access"))
+      throw new Error("Wait for a separate Sandbox request after the access readback.");
     if (this.hostingChange || this.sandboxActivation || this.agentConnectAttempt || this.agentConnecting)
       throw new Error("Sandbox change in progress. Check status shortly.");
     this.hostingChange = true;
@@ -3659,6 +3668,7 @@ export class VoiceSession {
         ? "Starting resumes or creates the Sandbox. Saved files stay unless the old Sandbox is gone. Running compute costs extra, and paused work can continue. The price is unknown. Start the Sandbox?"
         : `${effect} Connections may drop. Files stay, and later Workspace use can wake it. Running compute charges can end but storage may still cost money. The price is unknown. ${action === "pause" ? "Pause" : "Stop"} the Sandbox?`;
       this.pendingHosting = { action, call, id, turn, question };
+      this.consentTurn = {turn, kind:"hosting"};
       return { ok: false, status, question };
     }
     if (action === "start") {
@@ -3888,6 +3898,8 @@ export class VoiceSession {
     const lines = this.takeTranscript(offsetMs);
     this.updateSilence(lines.filter(l => l.startsWith("Caller:")).join(" "), true);
     this.callerTurn++;
+    if (this.pendingHosting?.turn === this.callerTurn - 1 || this.pendingAccess?.turn === this.callerTurn - 1)
+      this.consentTurn = {turn:this.callerTurn, kind:this.pendingHosting ? "hosting" : "access"};
     if (this.pendingHosting) {
       const speech = lines.filter(line => !line.startsWith("Silence: "));
       const words = (text: string) => text.toLowerCase().replace(/[.,!?]/g, " ").replace(/\s+/g, " ").trim();
@@ -4785,6 +4797,9 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
           break;
         case "restart_sandbox":
           if (this.hostingChange || this.sandboxActivation) throw new Error("Sandbox change in progress.");
+          checkRequest();
+          if (this.privateSpeech || this.pendingAccess || this.pendingHosting || this.consentTurn?.turn === turn)
+            throw new Error("Restart requires its own separate request and confirmation.");
           if (!this.sandboxId) throw new Error("no sandbox is assigned to this call");
           void this.restartSandbox("voice");
           this.agentConnecting = true;
@@ -4860,12 +4875,15 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
     if (!this.liveAttached || this.callSid !== call || this.revoked || this.cleaningUpVoice ||
         turn !== this.callerTurn || this.heard.some(word => !word.taken && word.role === "caller"))
       throw Error("Request superseded. Wait for a fresh request.");
+    if (this.hostingChange || this.pendingHosting || (this.consentTurn?.turn === turn && this.consentTurn.kind === "hosting"))
+      throw Error("Wait for a separate access request after the Sandbox change.");
     if (confirmed === true && pending?.approved && pending.name === name && pending.phone === phone &&
         pending.call === call && pending.turn + 1 === turn && pending.question === question) return true;
     if (confirmed !== false || !fresh || this.privateSpeech)
       throw Error("No verified consent. Nothing changed. Do not retry without a fresh spoken request.");
     if (!this.requestReadback(question)) throw Error("Question not sent. Wait for a fresh spoken request.");
     this.pendingAccess = new Readback(name, phone, call, turn, question);
+    this.consentTurn = {turn, kind:"access"};
     return false;
   }
 
@@ -6407,6 +6425,7 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
   private playFixture(clip: Clip, label: string): Promise<boolean> {
     if (!this.live || this.live.readyState !== WebSocket.OPEN || this.fixture) return Promise.resolve(false);
     this.pendingAccess = null;
+    this.pendingHosting = null;
     this.auditor?.interrupt();
     // Fixtures, menu prompts and recording beeps can occupy transcript gaps.
     this.lastTranscriptEndMs = null;
@@ -6753,6 +6772,7 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
     this.silenceRequested = this.checkedIn = false;
     this.speechRevision++;
     this.liveSessionId = sessionId;
+    this.consentTurn = undefined;
     this.pendingHosting = null;
     this.liveBilledSeconds = 0;
     this.liveAttached = false;
