@@ -57,6 +57,10 @@ SRTP. Ending a call does not cancel Prompt Turns or close ACP Sessions.
 - Owns the GPT-Live sideband and ACP WebSockets, including reflected copies of both voices for the Auditor. The
   Agent Connection is established in the background with retries; a call talks
   while it is pending and survives losing it.
+- The Auditor defaults to direct Gemini Developer API requests with local
+  notes and a six-second audio overlap. Astra remains selectable via a separate
+  OpenAI Responses WebSocket. Caller-only mode starts fresh listening history.
+  See the [voice Worker runbook](cf_worker/README.md) before rollout.
 - Speaks a deterministic Opening and runs the keypad conventions and the in-call
   System Menu (restart and recovery only) without a model.
 - Allocates a fresh spoken number-word-word Pairing Code on request, wakes the Orchestrator when a browser claims it so the caller can accept it by voice, and

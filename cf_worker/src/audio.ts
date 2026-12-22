@@ -1,3 +1,5 @@
+import { monoWav, toBase64 } from "./pcm.ts";
+export { toBase64 };
 import prompt_menu from "../menu_prompts/menu.pcm";
 import prompt_menu_restart_confirm from "../menu_prompts/menu_restart_confirm.pcm";
 import prompt_menu_restarting from "../menu_prompts/menu_restarting.pcm";
@@ -61,18 +63,7 @@ function pcmClip(data: ArrayBuffer): Clip {
 
 // A caller recording as a WAV file (mono PCM16 at 24 kHz, as reflected by GPT-Live).
 export function pcmToWav(chunks: Uint8Array[]): Uint8Array<ArrayBuffer> {
-  const length = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  const wav = new Uint8Array(44 + length);
-  const view = new DataView(wav.buffer);
-  const ascii = (at: number, text: string) => [...text].forEach((c, i) => (wav[at + i] = c.charCodeAt(0)));
-  ascii(0, "RIFF"); view.setUint32(4, 36 + length, true); ascii(8, "WAVE");
-  ascii(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-  view.setUint32(24, SAMPLE_RATE, true); view.setUint32(28, SAMPLE_RATE * 2, true);
-  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  ascii(36, "data"); view.setUint32(40, length, true);
-  let offset = 44;
-  for (const chunk of chunks) { wav.set(chunk, offset); offset += chunk.length; }
-  return wav;
+  return monoWav(chunks, SAMPLE_RATE);
 }
 
 export function base64ToBytes(base64: string): Uint8Array {
@@ -147,12 +138,4 @@ function normalize(pcm: Uint8Array): Uint8Array {
     output[i] = Math.max(-32768, Math.min(32767, Math.round(input[i] * gain * fade)));
   }
   return new Uint8Array(output.buffer);
-}
-
-export function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(binary);
 }

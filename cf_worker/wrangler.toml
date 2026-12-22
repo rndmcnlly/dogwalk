@@ -33,7 +33,9 @@ OPENAI_LIVE_MODEL = "gpt-live-1.2"
 # Use the catalog default. To enable direct audio and video inspection:
 # ORCHESTRATOR_MODEL = "gpt-6.3-astra"
 ORCHESTRATOR_REASONING_EFFORT = "low"
-AUDITOR_MODEL = "gpt-6.3-astra"
+# Direct Gemini requires the AUDITOR_GEMINI_API_KEY Worker secret.
+# Set to "gpt-6.3-astra" for the OpenAI listener, or remove to disable.
+AUDITOR_MODEL = "gemini-helium"
 # Advisory threshold only. No software spending limit.
 DOGWALK_MONTHLY_BUDGET_USD = "80"
 PUBLIC_ORIGIN = "https://dogwalk.tools"

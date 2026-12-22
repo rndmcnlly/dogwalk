@@ -4,6 +4,7 @@
 // Provider limits apply independently; direct use outside the Worker can escape the ledger.
 
 import type { Env } from "./types";
+import { HELIUM } from "./gemini_auditor.ts";
 import { orchestratorEndpoint } from "./orchestrator_adapter.ts";
 import catalog from "./orchestrator_models.json" with {type:"json"};
 
@@ -39,9 +40,15 @@ export function responseUsage(usage: unknown): Record<string, unknown> | null {
   return kept.input_tokens || kept.output_tokens ? kept : null;
 }
 
-// What one Responses API call cost, or null for a model with no known price.
+// What one inference request cost, or null for a model with no known price.
 export function tokenCost(model: string | undefined, usage: Record<string, any> | null): number | null {
   if (!usage || !model) return null;
+  if (model === HELIUM) {
+    // Gemini Developer API standard rates, 2026-12-21. No explicit cache writes.
+    const input = count(usage.input_tokens);
+    const cached = Math.min(input, count(usage.input_tokens_details?.cached_tokens));
+    return ((input - cached) * 1.5 + cached * .075 + count(usage.output_tokens) * 7.5) / 1_000_000;
+  }
   // Long-context pricing applies to the entire request, including cache reads and writes.
   if (!Object.hasOwn(TOKEN_PRICES, model)) return null;
   const price = TOKEN_PRICES[model as keyof typeof TOKEN_PRICES];
@@ -208,7 +215,7 @@ export async function currentCallCost(env: Env, callSid: string) {
   const {model, priceModel} = orchestratorEndpoint(env);
   const priced = priceModel && Object.hasOwn(TOKEN_PRICES,priceModel);
   // Auditor usage is metered by model name. Unpriced usage leaves no ledger row.
-  const auditorPriced = !env.AUDITOR_MODEL || Object.hasOwn(TOKEN_PRICES, env.AUDITOR_MODEL);
+  const auditorPriced = !env.AUDITOR_MODEL || env.AUDITOR_MODEL === HELIUM || Object.hasOwn(TOKEN_PRICES, env.AUDITOR_MODEL);
   const conversation = call.orchestrator + call.auditor + live + twilio;
   return {
     elapsed_seconds: elapsed, orchestrator_model: model, orchestrator_usd: priced ? round(call.orchestrator) : null,

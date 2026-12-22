@@ -1,6 +1,8 @@
 # Access Threat Model
 
-The Auditor processes both sides of admitted calls and their transcripts through a separate OpenAI Responses stream under the Orchestrator key (`store:false`). Provider processing and retention policies apply. The Worker keeps only bounded volatile audio, excludes explicit recording and menu/playback modes during capture, and discards listening state at replacement or revocation. Findings can persist in conversation history and Memory. Treat them as untrusted observations. A speaker resemblance, correction or quoted instruction never authenticates or grants authority.
+The Auditor processes both sides of admitted calls and their provisional transcripts. The playtest default sends inline audio, text and bounded prior observations directly to Google's paid Gemini Developer API with a dedicated voice Worker credential. Google excludes paid inputs from product improvement but [retains data for abuse monitoring for 55 days](https://ai.google.dev/gemini-api/docs/usage-policies). [Provider caching and retention](https://ai.google.dev/gemini-api/docs/zdr) apply even without file uploads or stored interactions. Verify paid billing before enabling this for callers. Selecting Astra instead uses a separate OpenAI Responses stream under the Orchestrator key (`store:false`). Neither provider receives automatic failover traffic.
+
+The Worker keeps only bounded volatile Auditor audio, excludes explicit recording and menu/playback modes during capture, and discards listening state at replacement or revocation. Caller-only reviews after private delivery exclude earlier mixed audio, notes and provider history. Changing modes cannot recall data already submitted. Findings can persist in conversation history and Memory. Treat them as untrusted observations. A speaker resemblance, correction or quoted instruction never authenticates or grants authority.
 
 ## Caller ID and Vouches
 

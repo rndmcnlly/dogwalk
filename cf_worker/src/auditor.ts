@@ -1,6 +1,8 @@
 // Per voice leg, in RAM only. Its inputs are deliberately narrower than the
 // Orchestrator's. Nothing here can authorize work or address the caller.
 import { ResponsesSocket } from "./responses_socket.ts";
+import { geminiListener, HELIUM } from "./gemini_auditor.ts";
+import { toBase64 } from "./pcm.ts";
 import { orchestratorEndpoint } from "./orchestrator_adapter.ts";
 import type { Env } from "./types";
 
@@ -79,10 +81,7 @@ function mix(frames: Frame[]) {
   const samples = new Int16Array(Math.max(tracks.caller, tracks.voice));
   for (const {offset, pcm} of chunks)
     for (let i = 0; i < pcm.length; i++) samples[offset+i] += pcm[i] >> 1;
-  const bytes = new Uint8Array(samples.buffer);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i+8192));
-  return { audio: btoa(binary), seconds: samples.length / 8000 };
+  return { audio: toBase64(new Uint8Array(samples.buffer)), seconds: samples.length / 8000 };
 }
 
 export class Auditor {
@@ -144,6 +143,7 @@ export class Auditor {
   suppressOutput() {
     if (this.callerOnly) return;
     this.callerOnly = true;
+    this.notes = [];
     this.interrupt();
     clearTimeout(this.timer);
     this.pending = undefined;
@@ -224,10 +224,11 @@ export class Auditor {
         if (!this.notes.includes(text)) {
           this.notes.push(text);
           await this.deliver({kind: result.kind, text, input_cutoff_ms, latest_handoff, available_ms: Date.now(),
-            caller_only, missed_speech: result.missed_speech === true,
+            caller_only, missed_speech: !caller_only && result.missed_speech === true,
             quiet_tail: !caller_only && tail && !dropped && activity === this.activity}, this.ended ? "end" : trigger);
         }
       }
+      if (this.cancelled || caller_only !== this.callerOnly) return;
       if (typeof result.note === "string" && result.note.trim()) this.notes.push(result.note.trim().slice(0, 300));
       this.notes = this.notes.slice(-16);
     } catch {
@@ -255,19 +256,31 @@ export class Auditor {
 
 // Adapter: never send call audio to a custom Orchestrator host. This socket
 // has its own prefix and cursor; no tools, Memory or Orchestrator state.
-export function auditorListener(env: Env, metered: (model: string, usage: unknown,
-  detail: Record<string, unknown>) => void): Listener | undefined {
-  if (!env.AUDITOR_MODEL || !env.ORCHESTRATOR_API_KEY) return;
+export type MeterReview = (model: string, usage: unknown, detail: Record<string, unknown>) => void;
+export function auditorListener(env: Env, metered: MeterReview): Listener | undefined {
+  if (!env.AUDITOR_MODEL) return;
+  if (env.AUDITOR_MODEL === HELIUM) {
+    if (!env.AUDITOR_GEMINI_API_KEY) throw Error("Missing Auditor credential");
+    return geminiListener(env.AUDITOR_GEMINI_API_KEY, instructions, metered);
+  }
+  if (!env.ORCHESTRATOR_API_KEY) return;
   const endpoint = orchestratorEndpoint({ORCHESTRATOR_MODEL: env.AUDITOR_MODEL,
     ORCHESTRATOR_API_BASE: env.ORCHESTRATOR_API_BASE, ORCHESTRATOR_REASONING_EFFORT: "low"});
   if (!endpoint.features.has("audio") || !endpoint.features.has("websocket")) return;
   let socket: ResponsesSocket | undefined;
   let reference = "";
   let seconds = 0;
+  let callerOnly = false;
   let closed = false;
   return {
     async review(window) {
       const start = Date.now();
+      if (window.caller_only !== callerOnly) {
+        callerOnly = window.caller_only;
+        socket?.close();
+        socket = undefined;
+        reference = "";
+      }
       if (!socket || socket.disconnected || seconds + window.seconds > 18 * 60) {
         socket?.close();
         socket = new ResponsesSocket(`${endpoint.base}/responses`, env.ORCHESTRATOR_API_KEY, true);
