@@ -91,8 +91,15 @@ minutes from `voice_calls.started_at`. It sends a short spoken update through
 the Frontend, queues `call_notice` without waking the Orchestrator and records
 `voice.call_notice` for diagnostics. The Durable Object stores the latest notice
 minute with its Call SID for recovery. It prefers a pause for up to 30 seconds
-and defers during recording, playback and menus. Only the latest due notice is sent.
-The last includes the remaining time and how to continue. On each dial,
+and defers during recording, playback, explicit waits and menus. Only the latest due notice is sent.
+`voice.call_notice.accepted` correlates the provider acknowledgment by event ID.
+`voice.call_notice.observed` is a heuristic: elapsed minutes, call and cost
+language in one output turn, plus callback wording for the final warning.
+Output deltas lack a command ID. Paraphrases can be missed and unrelated
+speech can match. A later keepalive can retry once at a pause if unobserved;
+the stored attempt count and observation survive recovery. Neither event
+proves handset playout.
+The last notice includes the remaining time and how to continue. On each dial,
 Twilio's `timeLimit` is the time left in the original hour. SIP setup and the
 closing TwiML message can add a few seconds. At expiry, recovery ends with a
 spoken explanation; a new telephone call gets its own hour.
@@ -500,7 +507,17 @@ history. On rollover or reconnect seed the next review with bounded private
 notes and up to six seconds from the previous mix. Fresh legs start clean.
 The Auditor saves no audio in storage or timing logs. `auditor.review` reports dropped frames, seconds, latency,
 usage, continuation and cost (`orchestrator` spend, `purpose: auditor`).
-`auditor.finding` records disposition; read the actual `auditor_finding` in
+`auditor.finding` records disposition, recovery decision and Worker epoch
+milliseconds for review cutoff and Finding availability. A check-in needs
+the Auditor to report repeated likely missed speech, multiple active caller
+frames since the last words or active output, a complete window and a quiet
+line. New words, active output or a fixture invalidate pending evidence.
+Only one check-in is offered until caller text returns. Explicit wait phrases
+and pound suppress it; a new delegated request or spoken resumption releases
+the hold. Recognition and intent remain fallible. `node --test auditor_test.mjs`
+replays synthetic timing and scores a known tone with isolated blind and
+question-bearing inputs. This tests cutoff bookkeeping, not model accuracy.
+Read the actual `auditor_finding` in
 retained context. `auditor.failed` indicates a missed review. Check these
 on a short call after rollout. See `../auditory_probe.py` for paid codec
 and duration probes; the measured limit was 23:18 across all audio items.
@@ -705,10 +722,20 @@ for self-knowledge, `whiteboard-reference.md` for components and examples.
 Run `node --test voice_agent_skills_test.mjs` from `cf_worker/` to check the
 bundled Manual against the supported profiles.
 
+`VoiceSession.requestReadback(text): boolean` is the Access delivery boundary.
+True means a single immediate verbatim commentary request went to an open
+socket. False means unavailable or failed. It never queues or retries, and
+omits the text from outbound diagnostics. Access owns transcript and capture
+privacy, checking actual words, invalidation and separate subsequent assent.
+Never treat the return value or a provider acknowledgment as confirmation.
+
 Audio goes to the caller as GPT-Live output fixtures. There are no event
 sounds: an event reaches the caller as speech, from the Orchestrator it wakes,
 or for a discarded recording the fixed line "Recording discarded." The only
-tone is the recording beep (`RECORDING_BEEP` in `src/audio.ts`). `play_audio` renders a window of any Workspace audio or video file with
+tone is the recording beep. `RECORDING_START` in `src/audio.ts` joins
+prerecorded directions and beep in one fixture. Capture starts only after
+the mixer reports it played. Commentary and thinking are withheld throughout
+startup and recording. `play_audio` renders a window of any Workspace audio or video file with
 `ffmpeg` in the Sandbox. `start_recording` asks the Voice Frontend to stay quiet, buffers the
 caller audio GPT-Live reflects to the sideband, and saves a personal WAV in
 SQLite when the caller presses pound (star discards), after 20 s of

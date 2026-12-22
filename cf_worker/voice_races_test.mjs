@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
+import { readFileSync } from "node:fs";
 
 const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL("./src/voice_session.ts", import.meta.url))],
@@ -100,14 +101,117 @@ test("reconstruction retains a marked prefix before transient Activity, then adv
   assert(voice.orchestratorContext.every(item=>typeof item.content==="string"));
 });
 
+function speechFixture() {
+  const sent=[], logs=[], saved=[];
+  const v=new VoiceSession({blockConcurrencyWhile(){},waitUntil(){},storage:{put:async(...a)=>saved.push(a)}},{});
+  Object.assign(v,{liveSessionId:"A",liveAttached:true,callSid:"call",callStartedAt:100,
+    live:{readyState:WebSocket.OPEN,send:s=>sent.push(JSON.parse(s))},
+    record:async(...a)=>logs.push(a),timing:(...a)=>logs.push(a),scheduleTranscriptSave(){},
+    orchestratorEvent:async(...a)=>logs.push(a),activeIdentity:async()=>true});
+  return {v,sent,logs,saved,receive:m=>v.handleLiveMessage({data:JSON.stringify(m)})};
+}
+
+test("readback is immediate, standalone and private even on rejection; never queue or retry",async()=>{
+  const {v,sent,logs,saved,receive}=speechFixture();
+  const secret="private-test-phrase";
+  for (const mode of ["menu","fixture","recording","startingRecording","clipPending","cleaningUpVoice","revoked"]) {
+    v[mode]=true;
+    assert.equal(v.requestReadback(secret),false);
+    v[mode]=false;
+  }
+  v.heard.push({role:"caller",taken:false});
+  assert.equal(v.requestReadback(secret),false);
+  v.heard=[];
+  assert.equal(v.requestReadback(secret),true);
+  assert.equal(sent[0].type,"session.commentary.append");
+  assert.equal(sent[0].delegation_id,null);
+  assert.match(sent[0].content,/verbatim.*private-test-phrase/);
+  await receive({type:"error",error:{client_event_id:sent[0].event_id,message:secret,code:secret}});
+  v.flushHeldAppends();
+  await v.sendCallNotice();
+  assert.equal(sent.length,1);
+  assert.deepEqual(v.heldAppends,[]);
+  assert.ok(!JSON.stringify([logs,saved,[...v.liveCommands],v.notice]).includes(secret));
+});
+
+test("mixer drains directions then beep before capture; late commentary never leaks",async()=>{
+  const {v,sent,receive}=speechFixture();
+  v.awaitLull=async()=>{};
+  v.personalFiles=()=>({checkCapacity(){}});
+  const start=v.startRecording(20);
+  await Promise.resolve();
+  const command=sent[0];
+  assert.equal(command.type,"session.output_audio.fixture.play");
+  const clip=Buffer.from(command.audio,"base64");
+  const directions=readFileSync(new URL("./menu_prompts/recording.pcm",import.meta.url));
+  assert.ok(directions.length>48000 && clip.subarray(0,directions.length).equals(directions));
+  assert.equal(clip.length-directions.length,48000*.192);
+  v.sendLive({type:"session.commentary.append",content:"late"});
+  await receive({type:"session.output_audio.fixture.playing",client_event_id:command.event_id});
+  assert.equal(v.recording,null);
+  await receive({type:"session.output_audio.fixture.played",client_event_id:command.event_id});
+  assert.equal((await start).ok,true);
+  assert.equal(v.recording.bytes,0);
+  v.sendLive({type:"session.thinking.append",content:"late"});
+  assert.equal(v.frontendAppend("say",{text:"late"}).ok,false);
+  assert.deepEqual(sent.map(m=>m.type),["session.output_audio.fixture.play","session.instructions.append"]);
+  assert.deepEqual(v.heldAppends,[]);
+});
+
+test("caller continuation invalidates an in-flight answer before a second Handoff",async()=>{
+  const {v,sent}=speechFixture();
+  const revision=v.speechRevision;
+  v.appendTranscript("caller",{delta:"Actually, no."});
+  const reply=await v.executeOrchestratorToolInner({name:"say",arguments:'{"text":"old"}'},v.callerTurn,revision);
+  assert.equal(reply.withheld,true);
+  assert.equal(sent.length,0);
+});
+
+test("urgent reversal withholds an action proposed before review completed",async()=>{
+  const {v}=speechFixture();
+  const revision=v.speechRevision;
+  v.urgentRevision=++v.speechRevision;
+  const result=await v.executeOrchestratorToolInner({name:"end_call",arguments:"{}"},v.callerTurn,revision);
+  assert.equal(result.withheld,true);
+  assert.match(result.error,/Urgent Finding/);
+});
+
+test("acceptance without output retries once at a pause; observed output survives recovery",async t=>{
+  const {v,sent,logs,saved,receive}=speechFixture();
+  t.mock.timers.enable({apis:["Date"],now:1000000});
+  await v.sendCallNotice();
+  const ack={type:"session.commentary.appended",client_event_id:sent[0].event_id};
+  await receive(ack);
+  await receive({type:"session.output_transcript.delta",delta:"A thirty minute call costs two dollars."});
+  assert.equal(v.notice.observed,false);
+  assert.ok(logs.some(([name])=>name==="voice.call_notice.accepted"));
+  t.mock.timers.tick(30000);
+  v.lastSpeechAt=Date.now();
+  await v.sendCallNotice();
+  assert.equal(sent.length,1);
+  t.mock.timers.tick(4000);
+  await v.sendCallNotice();
+  t.mock.timers.tick(30000);
+  await v.sendCallNotice();
+  assert.equal(sent.length,2);
+  t.mock.timers.tick(836000);
+  await v.sendCallNotice();
+  for(const delta of ["Thirty minutes into the call."," Cost estimate unavailable."])
+    await receive({type:"session.output_transcript.delta",delta});
+  assert.equal(saved.at(-1)[1].observed,true);
+  t.mock.timers.tick(30000);
+  await v.sendCallNotice();
+  assert.equal(sent.length,3);
+});
+
 test("one cumulative call notice per milestone across recovery, with a final warning and no model wake", async t=>{
   const {voice}=fixture(), speech=[], events=[];
   let elapsed=899, reads=0;
   let alarm;
   t.mock.method(Date,"now",()=> (10000+elapsed)*1000);
-  Object.assign(voice,{callSid:"root",callStartedAt:10000,lastNoticeMinute:0,lastCommentaryAt:0,
+  Object.assign(voice,{callSid:"root",callStartedAt:10000,lastNoticeMinute:0,lastCommentaryAt:0,liveCommands:new Map(),liveEventSequence:0,
     state:{storage:{get:async()=>undefined,getAlarm:async()=>alarm,setAlarm:async time=>alarm=time,
-      put:async(key,value)=>{assert.equal(key,"last_call_notice");assert.deepEqual(value,{callSid:"root",minute:Math.floor(elapsed/60)})}}},
+      put:async(key,value)=>{assert.equal(key,"last_call_notice");assert.deepEqual(value,{callSid:"root",minute:Math.floor(elapsed/60),attempt:1,sent:Date.now()})}}},
     lastSpeechAt:0,lastWatchCueAt:0,live:{readyState:WebSocket.OPEN},sendLive:m=>speech.push(m.content),
     orchestratorEvent:async (text,wake)=>{assert.equal(wake,false);assert.match(text,/call_notice/)},
     record:async (name,d)=>{assert.equal(name,"voice.call_notice");events.push(d.minute)},

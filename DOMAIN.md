@@ -125,6 +125,8 @@ The Auditor compares both sides of the audible conversation with the Voice Call'
 
 A fallible observation from the Auditor, added to the Orchestrator's context without editing the transcript. An ordinary Finding waits for the next wake. An urgent Finding can wake the Orchestrator during the call when a consequential misunderstanding needs attention. Neither authorizes an action, identifies a User, supplies consent or takes the place of a confirmation. Only the Orchestrator decides how to respond.
 
+Each Finding distinguishes the review's input cutoff from when the observation became available. The Auditor can hear the question and see its transcript, so a later observation cannot establish blind detection. A Finding about repeated apparent attempts to speak without corresponding words can become urgent for one brief check-in during a quiet line. Respect deliberate waits and recording. Silence or sound level alone never prompts a check-in.
+
 ### Orchestrator
 
 **Context:** Session Management and Voice Interaction
@@ -156,6 +158,8 @@ One file is in focus at a time. A Workspace video stays in the Sandbox; the Orch
 The cost of the Voice Call covers the Orchestrator (including Auditor usage), Voice Frontend and telephone connections. The User can ask at any time for this estimate, Agent inference and their combined cost. Agent inference counts increases reported across Agent Sessions while the call is attached. Reports can lag, and work can continue after hangup. Both estimates exclude Sandbox hosting, web services and standalone inference requests made by scripts. For standalone inference, agree on data, purpose, provider, model, attempts and spending before sending data. Report usage and charges separately, explicitly stating unknowns.
 
 The ordinary Voice Call has a one-hour limit. At 15, 30, 45 and 55 minutes the harness asks the Voice Frontend to say the elapsed time and cumulative call estimate, or that the estimate is unavailable. It adds a separate amount for any recorded Agent inference. The last notice also gives the remaining time and explains that the User can call back. Reconnecting within a Voice Call keeps its original clock. At the limit the call ends with a spoken explanation. A new call starts a new clock; ongoing Agent work continues.
+
+Requesting a notice, the Voice Frontend accepting it and observing matching output speech are separate events. None proves the User heard the notice. A missing notice can be requested once more at a pause.
 
 ### Code Mode
 

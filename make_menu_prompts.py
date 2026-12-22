@@ -30,6 +30,7 @@ PROMPTS = {
     "menu_restart_confirm": "Restarting stops running work. Press one again to confirm.",
     "menu_restarting": "Restarting the sandbox.",
     "menu_back": "Back.",
+    "recording": "Record after the beep. Press pound to save, or star to discard. Twenty seconds of silence also saves.",
 }
 
 PROMPT_RMS = 0.09  # about -21 dBFS: close to speech, since the caller must follow it
