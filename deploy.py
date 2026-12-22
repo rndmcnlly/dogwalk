@@ -17,8 +17,8 @@ because pausing the Sandbox mid-call hangs up the caller.
 
 --patch-sandboxes brings existing Sandboxes' image-owned files (IMAGE_FILES in
 build_sandbox_image.py: the Agent Gateway and OpenCode config, rules, and plugin) and OpenCode
-itself up to date with this checkout, so changing one rarely needs a new image or a replaced
-Sandbox. A persistent Sandbox keeps its disk across stop and start, and the gateway is the
+itself up to date with this checkout. Fresh assignments still need a new image.
+A persistent Sandbox keeps its disk across stop and start, and the gateway is the
 image entrypoint, so a patched Sandbox is stopped rather than paused, and the next call starts
 it on the patched files. Each differing file is backed up beside itself first; a gateway change
 must pass its own self-test inside the Sandbox or every file is restored. A dry run skips

@@ -121,8 +121,13 @@ region that holds it). `build_sandbox_image.py` builds it: OpenCode `2.2.7`, the
 Gateway as entrypoint, tmux, a desktop (xfce4, noVNC, Chromium) and ttyd for Human Takeover,
 passwordless sandbox-local `sudo`, and network diagnostic utilities. The OpenCode config
 selects `openai/gpt-6.1-terra` for coding and `openai/gpt-6-luna` for titles.
-Build `dogwalk-agent-20261221-v1` with both model defaults, the guest secret alias and Agent web instructions.
-Both keys need Responses access to those two models in the same project.
+`dogwalk-agent-20261221-v2` also includes the standalone inference consent,
+spending and TLS instructions in the global `AGENTS.md`. Patching assigned
+Sandboxes leaves the immutable image used for fresh assignments unchanged.
+When `IMAGE_FILES` change, verify a new image in a disposable Sandbox
+without secrets: compare each installed file byte for byte with its source,
+check the OpenCode version and run the Gateway tests. Delete the test Sandbox.
+Both Root and guest inference keys need Responses access to those two models in the same project.
 Every Sandbox is a virtual machine, so Chromium keeps its own
 sandbox.
 
