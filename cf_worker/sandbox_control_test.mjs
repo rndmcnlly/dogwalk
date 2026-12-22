@@ -19,8 +19,13 @@ function fixture(t) {
     agentFetch:async()=>({data:{}}), timing(){}, async record(){}, async orchestratorEvent(){},
   });
   t.mock.method(globalThis,"fetch",async (url, init)=>{
-    requests.push(`${init.method ?? "GET"} ${new URL(url).pathname}`);
+    const route = `${init.method ?? "GET"} ${new URL(url).pathname}`;
+    requests.push(route);
     if (voice.offline) throw Error("private provider detail");
+    // Pinned Daytona v2 AsyncSandbox.pause/stop: POST, then read until asleep.
+    if (route === "POST /sandboxes/box/pause") voice.providerState = "pausing";
+    else if (route === "POST /sandboxes/box/stop") voice.providerState = "stopping";
+    else if (route !== "GET /sandboxes/box") throw Error(`unexpected ${route}`);
     return Response.json({status:voice.providerState});
   });
   const tool = (name, args={})=>voice.executeOrchestratorToolInner({name,arguments:JSON.stringify(args)},voice.callerTurn);
@@ -55,18 +60,67 @@ test("hosting reads stay independent of projection, connection and activation",a
 });
 
 for (const action of ["pause","stop"]) test(`${action} needs readback and fresh yes; remains asleep after use`,async t=>{
-  const {voice,requests,confirm,change} = fixture(t);
+  const {voice,requests,confirm,change,tool} = fixture(t);
   assert.equal((await change(action)).ok,false);
   assert.equal((await confirm(action,"No.")).ok,false);
   assert.equal((await confirm(action,"Yes.","Keep talking?")).ok,false);
-  assert.deepEqual(requests,[]);
+  assert.ok(requests.every(r=>r.startsWith("GET ")));
+  requests.length = 0;
   voice.agentReady=true;
   voice.agentEvents={readyState:WebSocket.OPEN,close(){}};
   assert.equal((await confirm(action)).requested,action);
   assert.equal(voice.agentReady,false);
   assert.equal(voice.sandboxCallSid,null);
   await voice.maintainSandbox();
-  assert.deepEqual(requests,["GET /sandboxes/box",`POST /sandboxes/box/${action}`]);
+  assert.deepEqual(requests,["GET /sandboxes/box","GET /sandboxes/box",`POST /sandboxes/box/${action}`]);
+  assert.equal((await tool("inspect_sandbox")).status,action==="pause"?"pausing":"stopping");
+  voice.providerState = action==="pause"?"paused":"stopped";
+  assert.equal((await tool("inspect_sandbox")).status,voice.providerState);
+});
+
+test("only a complete consequence readback and unambiguous assent count",async t=>{
+  const {requests,confirm,change} = fixture(t);
+  for (const action of ["start","pause","stop"]) {
+    const {question} = await change(action,false);
+    for (const text of [
+      question.split(". ").at(-1), `Don't ${question}`, question.replace("The price is unknown.",""),
+      question.replace(/^[^.]+\./,""), question.replace("Sandbox?", "Sandbox? Or keep it as is?"),
+    ]) assert.equal((await confirm(action,"Yes.",text)).ok,false);
+    for (const reply of ["Yes, no.", "No, yes.", "Yes, but wait.", "Yes?"]) {
+      assert.equal((await confirm(action,reply)).ok,false);
+    }
+  }
+  assert.ok(requests.every(r=>r.startsWith("GET ")));
+});
+
+test("provider state is checked before requesting approval",async t=>{
+  const {voice,change} = fixture(t);
+  voice.providerState = "paused";
+  assert.match((await change("pause",false)).error,/paused/);
+  voice.offline = true;
+  assert.match((await change("start",false)).error,/verify/);
+  assert.equal(voice.pendingHosting,null);
+});
+
+test("restart and sleep cannot overlap in either direction",async t=>{
+  const {voice,tool,confirm,change,requests} = fixture(t);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  voice.agentFetch = async()=>{entered.resolve(); await release.promise; return {data:{}};};
+  const sleeping = confirm("pause");
+  await entered.promise;
+  assert.match((await tool("restart_sandbox")).error,/progress/);
+  voice.closeMenu = async()=>{};
+  await voice.restartSandbox("keypad menu");
+  release.resolve();
+  assert.equal((await sleeping).requested,"pause");
+  assert.ok(!requests.some(r=>r.endsWith("/restart")));
+  const restarted = Promise.withResolvers();
+  voice.restartSandboxNow = ()=>restarted.promise;
+  const restarting = voice.restartSandbox("keypad menu");
+  assert.match((await change("stop")).error,/progress/);
+  restarted.resolve();
+  await restarting;
+  assert.equal(voice.hostingChange,false);
 });
 
 test("sleep fails closed for pending work, co-present work, unknown activity and held credentials",async t=>{
@@ -110,5 +164,5 @@ test("a lost stop response neither retries nor claims completion",async t=>{
   assert.match(result.error,/outcome unknown/);
   assert.doesNotMatch(result.error,/private provider detail/);
   assert.equal(voice.sandboxCallSid,null);
-  assert.deepEqual(requests,["GET /sandboxes/box","POST /sandboxes/box/stop"]);
+  assert.deepEqual(requests,["GET /sandboxes/box","GET /sandboxes/box","POST /sandboxes/box/stop"]);
 });

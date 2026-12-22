@@ -107,9 +107,12 @@ Daytona v2 revokes less than v0 did (measured 2026-11-25), and Dogwalk makes up 
 - **SSH tokens cannot be revoked**, even by rotating the Sandbox's signing key. Each lasts
   five minutes at most rather than the grant's length, and `revoke_access` and
   `unpair_display` report that a session may be open, whenever a command has been opened since
-  the last restart. A session already open lasts until it disconnects or the Sandbox
-  restarts, whatever happens to its grant: a full shell outliving its authority, accepted
-  only with the voice `restart_sandbox` as the certain end.
+  the last restart. An established shell can outlive the grant and token. The
+  voice pause and stop controls refuse an unexpired SSH token. After expiry
+  they cannot detect an established session: pause can preserve its processes,
+  and a completed stop ends them. Do not rely on a pause or an accepted stop
+  request to disconnect SSH. Use the confirmed restart for recovery, including
+  when active work blocks an ordinary stop.
 - **A paused Sandbox** freezes its takeover servers; they are ended when it next wakes, and
   no link to them is valid meanwhile.
 

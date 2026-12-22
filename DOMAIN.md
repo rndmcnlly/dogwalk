@@ -374,6 +374,11 @@ An optional execution and security boundary around Agents, processes, files, net
 
 The Root Sandbox can use operator-funded web services directly. A Vouch grants a separate Workspace and does not convey that authority.
 
+For standalone inference using a mounted credential, Daytona's egress proxy
+substitutes the secret and can see the request content. The Voice Agent
+discloses that visibility before requesting approval. Verified TLS depends on
+the Sandbox trust store and does not hide content from a trusted intermediary.
+
 **Not:** An Agent concept or synonym for Workspace.
 
 ### Sandbox Assignment

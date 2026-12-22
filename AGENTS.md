@@ -29,7 +29,7 @@ or provider-hosted files. Keep local history sufficient to reconstruct a call.
 
 ## Deployment and Development
 
-Code Mode: see `cf_worker/README.md`. Keep tool declarations stable within each model profile for prompt caching. Check all host requests at runtime; TypeScript only assists program generation. Run `npm run test:assistant` in `cf_worker/` before the integration suites. Build and deploy the private Worker before the voice service.
+Code Mode: see `cf_worker/README.md`. Keep tool declarations stable within each model profile for prompt caching. Check all host requests at runtime; TypeScript only assists program generation. Run `npm run test:assistant` in `cf_worker/` before the integration suites (includes `sandbox_control_test.mjs`). Run `uv run --script test_sandbox_inference.py` at the repository root to check the standalone SDK example offline. Build and deploy the private Worker before the voice service.
 
 Twilio PSTN calls pass Cloudflare access checks and reach OpenAI GPT-Live over secure SIP. A client-delegation sideband connects the Voice Frontend to the User-keyed Durable Object running the Orchestrator. For Agent work it connects on demand over HTTP and an event WebSocket to the Daytona-hosted Agent Gateway, which supervises the Sandbox's shared OpenCode service (`opencode serve --service`) and proxies its native API. Agent work lives in that service, so it outlives the connection, a deploy, and Durable Object eviction. `orchestrator_spike.py` is a text-only harness for judging Orchestrator behavior against a local `opencode serve`.
 

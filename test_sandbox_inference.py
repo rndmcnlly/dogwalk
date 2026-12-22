@@ -46,6 +46,17 @@ def test_inference_client():
             else:
                 raise AssertionError("lost the service error")
         assert len(requests) == 1
+        os.environ["SSL_CERT_FILE"] = __file__
+        # Mock trust loading: a readable file supplied by the runtime takes precedence.
+        with make_client():
+            trust.assert_called_with(cafile=__file__)
+        with patch.object(os, "access", return_value=False), make_client():
+            trust.assert_called_with(cafile="/etc/ssl/certs/ca-certificates.crt")
+        os.environ["SSL_CERT_FILE"] = __file__ + ".missing"
+        with make_client():
+            trust.assert_called_with(cafile="/etc/ssl/certs/ca-certificates.crt")
+        os.environ["SSL_CERT_FILE"] = __file__
+        trust.reset_mock()
         trust.side_effect = ssl.SSLError("no trust bundle")
         try:
             make_client()
@@ -53,6 +64,7 @@ def test_inference_client():
             pass
         else:
             raise AssertionError("failed open without system trust")
+        trust.assert_called_once_with(cafile=__file__)
 
 
 if __name__ == "__main__":

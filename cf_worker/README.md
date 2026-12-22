@@ -146,8 +146,13 @@ Sandbox holds a `dtns_` placeholder; see `../SANDBOX_AGENT_GATEWAY.md`.
 For a standalone request from a script, see the verified TLS client example in
 [`sandbox_opencode_agents.md`](../sandbox_opencode_agents.md), installed as the
 Agent's global instructions. The guest mount uses the guest key under the same
-alias. Debian's `ca-certificates` supplies the system bundle; an isolated
-Python client may otherwise choose a different CA set. Check presence of the
+alias. Prefer a readable runtime `SSL_CERT_FILE`, which can include a proxy
+trust root. If absent or unreadable use Debian's `ca-certificates` bundle.
+Fail closed on malformed roots or a failed handshake. Daytona's egress proxy
+can see the content even when TLS verifies. The offline SDK test checks CA
+selection and request construction with a mock transport. It cannot establish
+the live trust chain, which intermediary issued a particular certificate,
+credential substitution, model access or actual charges. Check presence of the
 alias, bundle readability, then the certificate error or HTTP status from the
 approved request. A trust failure alone does not identify an intermediary.
 No credential or network probe is required to construct the client with a
@@ -558,7 +563,9 @@ three levels below home, with credential-free origin URLs),
 following `nextCursor`, keeping those inside `/home/daytona`),
 `load_persisted_session` (`session/resume` from the session's own directory,
 with a fresh Alias), `set_alias`, `close_managed_session` (`session/close`;
-history is kept), `restart_sandbox` (after the caller confirms aloud; shares
+history is kept), `inspect_sandbox` (read hosting without activation),
+`control_sandbox` (confirmed start/resume, pause or stop),
+`restart_sandbox` (after the caller confirms aloud; shares
 the menu's restart), `pair_browser`
 (see Paired Browser), plus call control), and answers through `brief`
 (`session.thinking.append`) and `say` (`session.commentary.append`). Events that
