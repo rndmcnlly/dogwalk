@@ -961,6 +961,7 @@ export class VoiceSession {
   // Keep that answer bound to its original operation even after clearing pending state.
   private consentTurn?: { turn: number; kind: "access" | "hosting" };
   private privateSpeech?: PrivateSpeech;
+  private suppressReflectedOutput = false;
   private lineExcerpt?: string;
   private callerTurn = 0;
   private revoked = false;
@@ -2126,6 +2127,9 @@ export class VoiceSession {
       : typeof message.error?.client_event_id === "string" ? message.error.client_event_id : undefined;
     const command = clientEventId ? this.liveCommands.get(clientEventId) : undefined;
 
+    // Audio may arrive well after the corresponding text or Handoff. A
+    // transcript match never releases the reflected assistant audio.
+    if (this.suppressReflectedOutput && message.type === "session.output_audio.delta") return;
     const privateDelivery = Boolean(this.privateSpeech || command?.privateSpeech ||
       (message.type === "error" && !command && this.pendingAccess));
     if (!privateDelivery) this.capture?.append(message, receivedMs);
@@ -2213,9 +2217,12 @@ export class VoiceSession {
         // A rejected command (a say or brief that will never be spoken) is recorded against
         // that command; it says nothing about the call as a whole.
         if (clientEventId) {
+          const rejectedPrivate = this.privateSpeech?.rejected(clientEventId);
+          const hideMessage = privateDelivery;
+          if (rejectedPrivate) this.privateSpeech = undefined;
           await this.record("voice.live.command.rejected", { event_id: clientEventId, type: command?.type ?? null,
             delegation_id: command?.delegation_id ?? null, code: privateDelivery ? null : message.error?.code ?? null,
-            message: privateDelivery ? "Readback rejected" : String(message.error?.message ?? "unknown") });
+            message: hideMessage || command?.privateSpeech ? "private readback" : String(message.error?.message ?? "unknown") });
           break;
         }
         this.liveError = privateDelivery ? "private readback" : String(message.error?.message ?? "unknown");
@@ -3830,7 +3837,16 @@ export class VoiceSession {
     if (this.privateSpeech && role === "voice") {
       this.privateSpeech.observe(delta);
       // Keep both the transcript and the raw Handoff buffer free of private speech.
-      if (this.transcript.at(-1)?.role === "voice" && this.transcript.at(-1)?.text.endsWith("[private readback]")) return;
+      const last = this.transcript.at(-1);
+      if (last?.role === "voice" && last.text.endsWith("[private readback]")) {
+        // A long masked passage still occupies time. Don't turn its
+        // duration into an apparent pause before the caller answers.
+        if (Number.isSafeInteger(endMs) && endMs >= startMs) {
+          last.endMs = Math.max(last.endMs, endMs);
+          this.lastTranscriptEndMs = Math.max(this.lastTranscriptEndMs ?? 0, endMs);
+        }
+        return;
+      }
       delta = "[private readback]";
     }
     // Anchor the pause to the next spoken word. It follows that word through
@@ -4029,7 +4045,13 @@ export class VoiceSession {
           this.orchestratorContext.push({role:"user",content:"[harness event] reply withheld: caller spoke. Reconsider only the unsent answer. No new request, authorization or action. If still relevant, say one short answer or clarification without private readbacks. Otherwise stay silent."});
         }
         const handoff = this.lastHandoff;
-        const direct = step === 0 && handoff && this.orchestratorQueue.at(-1)?.startsWith(`[handoff ${handoff.id}]\n`);
+        const direct = !repair && step === 0 && handoff && this.orchestratorQueue.at(-1)?.startsWith(`[handoff ${handoff.id}]\n`);
+        // A later Watch, Agent or harness wake can share this callerTurn.
+        // Only the first step directly woken by the Handoff may use it.
+        if (!direct) {
+          this.accessRequestTurn = -1;
+          if (this.pendingAccess?.approved) this.pendingAccess = null;
+        }
         if (!repair && this.orchestratorQueue.length) {
           this.orchestratorContext.push({ role: "user", content: this.orchestratorQueue.splice(0).join("\n") });
           this.orchestratorWake = false;
@@ -4681,7 +4703,7 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
       if (op.startsWith("web.")) {
         if (op === "web.search" || op === "web.open") {
           if (accessedPrivateData) throw Error("Keep public web requests separate from private reads.");
-          if (await this.mentionsKnownPhone(field(args[0], 1024))) throw Error("Keep numbers and prefixes out of web requests. Use calling_line for your own line.");
+          if (await this.mentionsKnownPhone(field(args[0], 1024), true)) throw Error("Keep numbers and prefixes out of web requests. Use calling_line for your own line.");
           check();
         }
         return this.web.invoke(op, args, this.env.TAVILY_API_KEY ?? "", controller.signal);
@@ -5023,11 +5045,13 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
       candidate = text;
     }
     this.privateSpeech = new PrivateSpeech(speech, candidate);
-    if (!this.requestReadback(speech)) {
+    if (!this.requestReadback(speech, Boolean(candidate))) {
       this.privateSpeech = undefined;
       this.lineExcerpt = undefined;
       throw Error("Private response not sent. Wait for a fresh request.");
     }
+    this.suppressReflectedOutput = true;
+    this.auditor?.suppressOutput();
     return {ok:true, readback_sent:true, action, saved:false};
   }
 
@@ -5056,12 +5080,12 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
 
   // Phone numbers stay in Access Control: a prompt naming the caller's number, or any number
   // their vouches involve, never reaches an Agent.
-  private async mentionsKnownPhone(prompt: string): Promise<boolean> {
+  private async mentionsKnownPhone(prompt: string, web = false): Promise<boolean> {
     if (!this.phone) return false;
     const rows = await this.env.DB.prepare(
       `SELECT u.home_phone AS phone FROM vouches v JOIN users u ON u.id=v.recipient_id WHERE v.sponsor_id=?1`,
     ).bind(this.userId).all<{ phone: string | null }>();
-    return mentionsPhone(prompt, [this.phone, ...rows.results.map((row) => row.phone)]);
+    return mentionsPhone(prompt, [this.phone, ...rows.results.map((row) => row.phone)], web);
   }
 
   private async createManagedSession(aliasInput: string, directoryInput: string, checkRequest: () => void): Promise<Record<string, unknown>> {
@@ -6890,6 +6914,7 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
     this.lastTranscriptEndMs = null;
     this.heard = [];
     this.lastHandoff = null;
+    this.suppressReflectedOutput = false;
     this.pendingAccess = null;
     this.accessRequestTurn = -1;
     this.privateSpeech = undefined;

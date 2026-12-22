@@ -34,12 +34,16 @@ export class Readback {
     readonly turn: number, readonly question: string) {}
 
   observe(role: "caller" | "voice", text: string, start: number, end: number) {
+    if (this.approved && role === "caller") {
+      this.approved = false;
+      this.invalid = true;
+    }
     if (!text.trim() && !this.voice) return;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start ||
         this.voice.length + this.answer.length + this.after.length + text.length > 2048) this.invalid = true;
     if (this.invalid) return;
     if (role === "caller") {
-      if (start < this.end || this.after || this.approved) this.invalid = true;
+      if (start < this.end || this.after) this.invalid = true;
       this.answer += text;
     } else if (this.answer) {
       this.after += text;
@@ -71,13 +75,23 @@ export class PrivateSpeech {
   constructor(private expected: string, private excerpt?: string) {}
 
   observe(text: string) {
-    this.observed = (this.observed + text).slice(0,2048);
+    if (this.observed.length <= 2048) this.observed += text.slice(0,2049);
+  }
+  rejected(id: string) {
+    return Boolean(id) && this.commandId === id && !this.observed.trim();
   }
   // A holding phrase followed by an interruption is not the end of a
   // number read. Keep suppressing if the digits could still be on the way.
   get canClose() {
-    return this.excerpt ? Boolean(this.observed.trim()) :
-      normalize(this.observed).includes(normalize(this.expected).replace(/\D/g, ""));
+    const actual = normalize(this.observed);
+    const expected = normalize(this.expected);
+    if (this.excerpt) return actual === expected;
+    const digits = expected.replace(/\D/g, "");
+    // Optional country code only for closing privacy after a local number
+    // read. Vouch decisions always require every international digit.
+    const variants = [`+${digits}`, digits];
+    if (/^1\d{10}$/.test(digits)) variants.push(digits.slice(1));
+    return variants.some(number => actual === number || actual === expected.replace(`+${digits}`, number));
   }
   get deliveredExcerpt() {
     return normalize(this.expected) === normalize(this.observed) ? this.excerpt : undefined;
@@ -136,17 +150,17 @@ export async function callingLine(db: D1Database, user: number, call: string, id
 }
 
 // Reject ordinary punctuation, spoken digits and URL escapes as well as E.164.
-export function mentionsPhone(text: string, phones: (string | null)[]) {
+export function mentionsPhone(text: string, phones: (string | null)[], web = false) {
   const decoded = text.normalize("NFKC").replace(/%([0-9a-f]{2})/gi,
     (_, code) => String.fromCharCode(parseInt(code,16)));
-  const digits = normalize(decoded).replace(/\D/g, "");
+  const runs = normalize(decoded.replace(/[\r\n]/g, "|")).match(/\d+/g) ?? [];
   return phones.some(phone => {
     if (!phone || !E164.test(phone)) return false;
-    if (digits.includes(phone.slice(1).slice(-10))) return true;
+    if (runs.some(digits => digits.includes(phone.slice(1).slice(-10)))) return true;
+    if (!web) return false;
     const national = phone.startsWith("+1") ? phone.slice(2) : phone.slice(1);
-    return digits.includes(national.slice(0,6)) || digits.includes(phone.slice(1,7)) ||
-      (digits.length >= 3 && (national.startsWith(digits) || phone.slice(1).startsWith(digits))) ||
-      new RegExp(`\\b${national.slice(0,3)}\\b`).test(decoded);
+    return runs.some(digits => digits.includes(national.slice(0,6)) || digits.includes(phone.slice(1,7)) ||
+      (digits.length >= 3 && (national.startsWith(digits) || phone.slice(1).startsWith(digits))));
   });
 }
 
