@@ -82,9 +82,11 @@ db.exec("INSERT INTO access_root VALUES(1,1)");
 const root = call(1);
 // Drive real delta, Handoff, tool, SQLite and Notebook paths. Only the
 // speech transport, public web and storage adapter are simulated.
-const bundle = await build({ entryPoints:["src/voice_session.ts"], bundle:true, write:false, format:"esm",
+const bundle = await build({ stdin:{resolveDir:process.cwd(),contents:
+  'export { VoiceSession } from "./src/voice_session.ts"; export { Auditor } from "./src/auditor.ts";'},
+  bundle:true, write:false, format:"esm",
   loader:{".pcm":"binary",".md":"text"} });
-const { VoiceSession } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { VoiceSession, Auditor } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 const { WalkerWeb } = await import("./src/walker_web.ts");
 const { playtestCapture } = await import("./src/playtest_capture.ts");
 const sent = [], events = [], searches = [], notes = new Map();
@@ -153,6 +155,51 @@ await handoff("Vouch for this number.");
 assert((await runStep(events.at(-1))).readback_sent);
 assert.equal(sent.length,1);
 await handoff("Cancel");
+// Both the request and the answer can arrive during an unrelated model
+// request. The drain that receives them owns each Handoff exactly once.
+async function midRun(text, confirmed, trailingEvent=false) {
+  let step = 0;
+  Object.assign(session,{
+    orchestratorContext:[],orchestratorQueue:["[harness event] Watch"],orchestratorWake:true,
+    async orchestratorModel(){
+      if (step++ === 0) {
+        await handoff(text);
+        this.orchestratorQueue.push("[harness event] Agent update",events.at(-1));
+        if (trailingEvent) this.orchestratorQueue.push("[harness event] later Watch");
+        this.orchestratorWake = true;
+        return [];
+      }
+      if (step > 2) return [];
+      return [{type:"function_call",call_id:"access",name:"calling_line",
+        arguments:JSON.stringify({action:"read",confirmed})}];
+    },
+  });
+  await session.runOrchestrator();
+  return JSON.parse(session.orchestratorContext.find(i=>i.type==="function_call_output").output);
+}
+assert((await midRun("Read my calling line",false)).readback_sent);
+assert.equal(session.frontendAppend("say",{text:"unrelated update"}).withheld,true);
+voice(sent.at(-1));
+assert((await midRun("Yes",true)).readback_sent);
+const privateMessageCount = commands.length;
+assert.equal(session.frontendAppend("brief",{text:"unrelated"}).withheld,true);
+session.sendLive({type:"session.commentary.append",content:"Following stale session"});
+assert.equal(session.quietMoment(),false);
+assert.equal(commands.length,privateMessageCount);
+voice("One moment. "+sent.at(-1));
+await handoff("Thanks.");
+assert.equal(session.privateSpeech,undefined);
+const beforeLateText = JSON.stringify(session.transcript);
+await live({type:"session.output_transcript.delta",start_ms:clock-200,end_ms:clock-100,delta:phone(1)});
+assert.equal(JSON.stringify(session.transcript),beforeLateText);
+assert.match((await runStep(events.at(-2))).error,/consent/);
+assert.match((await midRun("Read my calling line",false,true)).error,/consent/);
+assert.match((await runStep(events.at(-1))).error,/consent/);
+assert((await midRun("Read my calling line",false)).readback_sent);
+voice(sent.at(-1));
+assert.match((await midRun("Yes",true,true)).error,/consent/);
+assert.equal(session.pendingAccess,null);
+assert.match((await runStep(events.at(-1))).error,/consent/);
 // Separate model steps can share a Handoff. Neither kind of approval can be
 // used to open another kind of question or to trigger a voice restart.
 session.sandboxId = "box";
@@ -355,6 +402,14 @@ for (const digits of formats) {
   assert(!JSON.stringify([files.get("call_transcripts"),events,session.heard,diagnostics]).includes(digits));
 }
 assert.equal(searches.length,0);
+for (const [area,text] of [["310","Python 3.10 release"],["404","HTTP 404"],["512","512 MB"],
+    ["202","2024 tax changes"],["404","https://example.org/http/404"]]) {
+  session.phone = `+1${area}4550101`;
+  assert(!await session.mentionsKnownPhone(text,true),text);
+  for (const query of [area,`${area}-455`,`${text} area code`,`${text} phone lookup`,`${text} ${area}`])
+    assert(await session.mentionsKnownPhone(query,true),query);
+}
+session.phone = phone(1);
 for (const input of ["202", "202-555", "two zero two five five five", "%32%30%32%35%35%35",phone(1)])
   assert(await session.mentionsKnownPhone(input,true));
 assert(await session.mentionsKnownPhone(speakablePhone(phone(1))));
@@ -492,6 +547,44 @@ assert(session.privateSpeech); // no exact excerpt, no unmasking
 await assert.rejects(line("save"),/No public/);
 reset();
 assert(!session.privateSpeech);
+// Queue a check from inside WebSocket.send. Any await between submission
+// and suppression would let the check run before the Auditor changes mode.
+const pcm = amplitude=>Buffer.from(new Int16Array(4800).fill(amplitude).buffer).toString("base64");
+for (const action of ["read","prefix","full"]) {
+  reset();
+  const windows = [], findings = [], atNextMicrotask = [];
+  const auditor = session.auditor = new Auditor({
+    async review(window) {
+      windows.push(window);
+      return JSON.stringify({kind:"urgent",text:"caller withdrew consent",missed_speech:true});
+    },close(){},
+  }, async finding=>findings.push(finding), ()=>assert.fail("Auditor failed"));
+  session.live.send = raw=>{
+    commands.push(JSON.parse(raw));
+    if (session.privateSpeech) queueMicrotask(()=>atNextMicrotask.push(
+      [session.suppressReflectedOutput,auditor.callerOnly,session.privateSpeech?.commandId]));
+  };
+  const response = await privateAnswer(action);
+  assert.deepEqual(atNextMicrotask,[[true,true,response.event_id]]);
+  await live({type:"session.input_audio.append",audio:pcm(6000)});
+  await live({type:"session.output_audio.delta",delta:pcm(12000)});
+  const delivered = action==="read" ? phone(1) : JSON.parse(response.content.split("\n")[1]);
+  await live({type:"session.output_transcript.delta",delta:delivered,start_ms:clock+=100,end_ms:clock+50});
+  await handoff("Thanks");
+  assert(!session.privateSpeech);
+  await live({type:"session.input_audio.append",audio:pcm(3000)});
+  await live({type:"session.input_transcript.delta",delta:"stop",start_ms:clock+=100,end_ms:clock+50});
+  clearTimeout(session.continuationTimer);
+  await live({type:"session.output_audio.delta",delta:pcm(12000)});
+  await live({type:"session.output_transcript.delta",delta:"late assistant",start_ms:clock+=100,end_ms:clock+50});
+  await auditor.finish();
+  assert.equal(windows.length,1);
+  assert.equal(windows[0].caller_only,true);
+  assert.equal(windows[0].transcript,"caller: stop");
+  assert.equal(windows[0].seconds,0.2);
+  assert.equal(findings[0].quiet_tail,false);
+  assert.equal(findings[0].caller_only,true);
+}
 }
 await root(vouch, 3);
 const a = call(2), b = call(3);

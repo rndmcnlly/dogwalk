@@ -957,6 +957,11 @@ export class VoiceSession {
   private userId: number | null = null;
   private pendingAccess: Readback | null = null;
   private accessRequestTurn = -1;
+  // Volatile, single-use provenance. A persisted string resembling a Handoff
+  // cannot supply consent after reconnect, replay or a Continuation.
+  private accessHandoff?: {turn:number; text:string};
+  private privateTranscriptThrough?: number;
+  private privateReplyTurn?: number;
   // A model can issue more tools after consuming an answer in the same Handoff.
   // Keep that answer bound to its original operation even after clearing pending state.
   private consentTurn?: { turn: number; kind: "access" | "hosting" };
@@ -1207,13 +1212,18 @@ export class VoiceSession {
       && this.live?.readyState === WebSocket.OPEN && !this.menu && !this.fixture && !this.startingRecording && !this.recording && !this.clipPending;
   }
 
+  private readbackInProgress(): boolean {
+    return Boolean((this.privateSpeech && this.privateReplyTurn === this.callerTurn) ||
+      (this.pendingAccess && !this.pendingAccess.approved));
+  }
+
   // A notice belongs to the telephone call, across all its voice sessions.
   // At most one retry at a later quiet keepalive. Never retry an observed
   // notice or infer delivery from command acceptance.
   private async sendCallNotice(): Promise<void> {
     const { callSid, liveSessionId } = this;
     const elapsed = () => Math.floor(Date.now() / 1000) - this.callStartedAt;
-    const available = () => this.canSpeakNow() && this.callSid === callSid
+    const available = () => !this.readbackInProgress() && this.canSpeakNow() && this.callSid === callSid
       && this.liveSessionId === liveSessionId && elapsed() < CALL_LIMIT_SECONDS;
     if (!callSid || !liveSessionId || !this.callStartedAt || !available()) return;
     const dueAt = (seconds: number) => {
@@ -1575,6 +1585,12 @@ export class VoiceSession {
         if (check_in) this.checkedIn = true;
         const wake = live && (check_in || finding.kind === "urgent");
         if (wake) this.urgentRevision = ++this.speechRevision;
+        if (wake && finding.kind === "urgent") {
+          this.pendingAccess = null;
+          this.privateReplyTurn = undefined;
+          this.accessRequestTurn = -1;
+          this.pendingHosting = null;
+        }
         const event = { ...finding, kind:check_in ? "urgent" : finding.kind, trigger, check_in, after_call: trigger === "end" };
         this.state.waitUntil(this.record("auditor.finding", {kind:finding.kind, trigger, wake, decision,
           input_cutoff_ms:finding.input_cutoff_ms, available_ms:finding.available_ms}, scope));
@@ -2130,6 +2146,8 @@ export class VoiceSession {
     // Audio may arrive well after the corresponding text or Handoff. A
     // transcript match never releases the reflected assistant audio.
     if (this.suppressReflectedOutput && message.type === "session.output_audio.delta") return;
+    if (message.type === "session.output_transcript.delta" && this.privateTranscriptThrough !== undefined &&
+        (!Number.isFinite(message.start_ms) || message.start_ms <= this.privateTranscriptThrough)) return;
     const privateDelivery = Boolean(this.privateSpeech || command?.privateSpeech ||
       (message.type === "error" && !command && this.pendingAccess));
     if (!privateDelivery) this.capture?.append(message, receivedMs);
@@ -3892,7 +3910,7 @@ export class VoiceSession {
   private updateSilence(text: string) {
     const latest = text.split(/(?:[.!?]+\s+|\nCaller: )/).filter(s => /[\p{L}\p{N}]/u.test(s)).at(-1);
     if (!latest) return;
-    const hold = /\b(?:(?:stay|be|keep|remain) (?:quiet|silent)|wait (?:silently|until|while|(?:a|one) (?:moment|second|minute))|hold on|give me a (?:moment|minute)|(?:don['’]?t|do not) (?:speak|talk|interrupt|respond|say anything)|stop talking|just listen|in silence|silently)\b(?!\s+(?:about|to|of)\b)/i;
+    const hold = /^(?:Caller:\s*)?(?:please[ ,]+)?(?:(?:stay|be|keep|remain) (?:quiet|silent)|wait (?:silently|until|while|(?:a|one) (?:moment|second|minute))|hold on(?=[.! ]*$| (?:please|a moment|a second)\b)|give me a (?:moment|minute)|(?:don['’]?t|do not) (?:speak|talk|interrupt|respond|say anything)|stop talking|just listen)\b(?!\s+(?:about|to|of)\b)/i;
     this.silenceRequested = hold.test(latest) && !/\b(?:resume|you can (?:speak|talk)|i['’]?m (?:back|done)|are you there|cancel that)\b/i.test(latest);
   }
 
@@ -3964,17 +3982,22 @@ export class VoiceSession {
     const answering = this.pendingAccess;
     if (!answering?.confirm(this.callerTurn, offsetMs)) this.pendingAccess = null;
     const caller = lines.filter(line => line.startsWith("Caller: ")).at(-1)?.slice(8) ?? "";
-    if (caller && this.privateSpeech?.canClose) {
+    if (caller && Number.isFinite(offsetMs) && this.privateSpeech?.canClose) {
       this.lineExcerpt = this.privateSpeech.deliveredExcerpt;
+      this.privateTranscriptThrough = offsetMs;
       this.privateSpeech = undefined;
     }
     this.accessRequestTurn = !answering && caller && !/^(yes|no|yeah|yep|correct|stop|cancel|wait|never mind)\b/i.test(caller)
       ? this.callerTurn : -1;
     if (Number.isFinite(offsetMs)) this.lastHandoff = { id: delegationId, offsetMs, voiceAtMs: Infinity };
-    await this.record("voice.delegation.received", { delegation_id: delegationId, started_ms: startedMs, ms: Date.now() - startedMs });
+    // Install the one-use grant and enqueue its Handoff without yielding to
+    // a concurrent Watch or the previous model step's next queue drain.
+    const received = this.record("voice.delegation.received", { delegation_id: delegationId, started_ms: startedMs, ms: Date.now() - startedMs });
     this.timing("handoff.queued", { delegation_id: delegationId,
       content_text: lines.join("\n") || "(no new transcript)", content_kind: "handoff" });
-    await this.orchestratorEvent(`[handoff ${delegationId}]\n${lines.join("\n") || "(no new transcript)"}`);
+    const text = `[handoff ${delegationId}]\n${lines.join("\n") || "(no new transcript)"}`;
+    this.accessHandoff = caller && Number.isFinite(offsetMs) ? {turn:this.callerTurn,text} : undefined;
+    await Promise.all([received, this.orchestratorEvent(text)]);
   }
 
   // Words not yet handed over that began by offsetMs, as speaker lines; each word is handed
@@ -4045,10 +4068,13 @@ export class VoiceSession {
           this.orchestratorContext.push({role:"user",content:"[harness event] reply withheld: caller spoke. Reconsider only the unsent answer. No new request, authorization or action. If still relevant, say one short answer or clarification without private readbacks. Otherwise stay silent."});
         }
         const handoff = this.lastHandoff;
-        const direct = !repair && step === 0 && handoff && this.orchestratorQueue.at(-1)?.startsWith(`[handoff ${handoff.id}]\n`);
-        // A later Watch, Agent or harness wake can share this callerTurn.
-        // Only the first step directly woken by the Handoff may use it.
-        if (!direct) {
+        const direct = !repair && handoff && this.orchestratorQueue.at(-1)?.startsWith(`[handoff ${handoff.id}]\n`);
+        const accessStep = direct && this.accessHandoff?.turn === turn &&
+          this.orchestratorQueue.at(-1) === this.accessHandoff.text;
+        // A Handoff can arrive while another model step is running. Consume
+        // it on the first drain, independent of the step's index in the run.
+        if (!repair && this.orchestratorQueue.length) this.accessHandoff = undefined;
+        if (!accessStep && !repair) {
           this.accessRequestTurn = -1;
           if (this.pendingAccess?.approved) this.pendingAccess = null;
         }
@@ -4093,8 +4119,16 @@ export class VoiceSession {
         const calls = output.filter((item: any) => item.type === "function_call") as Array<Record<string, any>>;
         const access = calls.some(c => ["vouch_for_number","retract_vouch","calling_line"].includes(c.name));
         const startsRecording = calls.some(c => c.name === "start_recording");
-        const results = await Promise.all(calls.map((call) => access && calls.length > 1
+        const announcement = !access && !startsRecording && calls.some(c => c.name === "play_audio")
+          ? calls.find(c => c.name === "say") : undefined;
+        const announcedClip = announcement ? await this.executeOrchestratorTool(announcement, turn, revision) : undefined;
+        const results = await Promise.all(calls.map((call) => call === announcement ? announcedClip
+          : call.name === "play_audio" && announcement && !(announcedClip as {ok?:boolean})?.ok
+          ? {ok:false, withheld:true, error:"Playback withheld because the announcement was not sent."}
+          : access && calls.length > 1
           ? {ok:false,error:"Request one access operation alone. The host speaks the question."}
+          : access && (!accessStep || this.callerTurn !== turn)
+          ? {ok:false,error:"No verified consent on this step. Wait for a fresh spoken request."}
           : call.name === "control_sandbox" && calls.length > 1
           ? {ok:false,error:"Change Sandbox hosting in a separate step."}
           : startsRecording && ["say","brief"].includes(call.name)
@@ -4114,17 +4148,17 @@ export class VoiceSession {
         if (this.endingLive && this.endingLive === liveId) break;
         if (liveId === this.liveSessionId && results.some(r => (r as {reconsider?:boolean})?.reconsider))
           this.reconsiderReply(turn);
+        // A withheld reply doesn't revoke an already accepted Memory request.
+        if (this.compactionRequested && liveId === this.liveSessionId) {
+          const { focus } = this.compactionRequested;
+          this.compactionRequested = null;
+          await this.startCompaction(focus);
+        }
         if (this.recording || (!startsRecording && results.some(r => (r as {withheld?:boolean})?.withheld))) break;
         // If admission raced the caller's next words, wait for the Handoff.
         // A newer Handoff already queued still wakes the loop in finally.
         if (calls.length === 1 && calls[0].name === "begin_prompt_turn" &&
             (results[0] as {error?:string})?.error?.startsWith("Request superseded.")) break;
-        // Every call of this step is answered now, so the Memory writer can read the context.
-        if (this.compactionRequested) {
-          const { focus } = this.compactionRequested;
-          await this.startCompaction(focus);
-          this.compactionRequested = null;
-        }
         // A step of speech alone ends the run unless a say declared more follows (an announced
         // clip about to play) or was refused; any other tool's result goes back to the model.
         if (access && (results[0] as {readback_sent?:boolean})?.readback_sent) break;
@@ -4391,8 +4425,9 @@ export class VoiceSession {
     }
     if (this.compaction || this.compactionRequested) return { ok: false, error: "A compaction is already running; context_compacted arrives when it is done." };
     this.compactionRequested = { focus };
-    if (this.liveAttached) this.sendLive({ type: "session.commentary.append", delegation_id: null, content: COMPACTION_BRIEF });
-    return { ok: true, status: "compacting in the background; the caller is being told you are tidying your notes", note: "Keep working; context_compacted arrives when the new Memory is pinned." };
+    const announce = this.liveAttached && !this.readbackInProgress();
+    if (announce) this.sendLive({ type: "session.commentary.append", delegation_id: null, content: COMPACTION_BRIEF });
+    return { ok: true, status: announce ? "compacting in the background; announcement requested" : "compacting in the background without announcement", note: "Keep working; context_compacted arrives when the new Memory is pinned." };
   }
 
   // Snapshot the answered context and where it may be cut, then write the Memory off the
@@ -4654,6 +4689,8 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
 
   private frontendAppend(lane: "brief" | "say", args: Record<string, unknown>): Record<string, unknown> {
     if (!this.liveAttached) return { ok: false, error: "No call is active; the caller cannot hear you." };
+    if (this.readbackInProgress())
+      return {ok:false, withheld:true, error:"Readback in progress. Reconsider this unsent reply at the next Handoff if still relevant. Never repeat actions."};
     if (this.recording || this.startingRecording) return {ok:false, withheld:true, error:"Recording. Stay silent."};
     const text = requiredString(args, "text");
     if (text.length / 4 > 500) return { ok: false, error: "Exceeds the 500-token append limit; condense." };
@@ -4710,7 +4747,7 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
       if (op.startsWith("web.")) {
         if (op === "web.search" || op === "web.open") {
           if (accessedPrivateData) throw Error("Keep public web requests separate from private reads.");
-          if (await this.mentionsKnownPhone(field(args[0], 1024), true)) throw Error("Keep numbers and prefixes out of web requests. Use calling_line for your own line.");
+          if (await this.mentionsKnownPhone(field(args[0], 1024), true)) throw Error("Possible phone number or prefix in web request. Clarify the search context or use calling_line for your own line.");
           check();
         }
         return this.web.invoke(op, args, this.env.TAVILY_API_KEY ?? "", controller.signal);
@@ -4928,13 +4965,16 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
           if (this.hostingChange || this.sandboxActivation) throw new Error("Sandbox change in progress.");
           checkRequest();
           if (this.privateSpeech || this.pendingAccess || this.pendingHosting || this.consentTurn?.turn === turn)
-            throw new Error("Restart requires its own separate request and confirmation.");
+            throw new Error("Restart requires its own separate request and confirmation. Ask again after the current exchange.");
           if (!this.sandboxId) throw new Error("no sandbox is assigned to this call");
           void this.restartSandbox("voice");
           this.agentConnecting = true;
           result = { ok: true, status: "restarting; agent_connected follows when the sandbox is back" };
           break;
         case "play_audio":
+          checkRequest();
+          if (this.readbackInProgress() || revision !== this.speechRevision)
+            throw new Error("Playback withheld during a readback or new caller input.");
           result = await this.playAudio(requiredString(args, "path"), Number(args.start_seconds ?? 0), Number(args.duration_seconds ?? MAX_FIXTURE_SECONDS));
           break;
         case "inspect_call_state":
@@ -4997,13 +5037,13 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
   }
 
   private authorizeAccess(name: string, phone: string, call: string, turn: number, confirmed: unknown, question: string) {
+    if (!this.liveAttached || this.callSid !== call || this.revoked || this.cleaningUpVoice ||
+        turn !== this.callerTurn || this.heard.some(word => !word.taken && word.role === "caller"))
+      throw Error("Request superseded. Wait for a fresh request.");
     const pending = this.pendingAccess;
     this.pendingAccess = null;
     const fresh = this.accessRequestTurn === turn;
     this.accessRequestTurn = -1;
-    if (!this.liveAttached || this.callSid !== call || this.revoked || this.cleaningUpVoice ||
-        turn !== this.callerTurn || this.heard.some(word => !word.taken && word.role === "caller"))
-      throw Error("Request superseded. Wait for a fresh request.");
     if (this.hostingChange || this.pendingHosting || (this.consentTurn?.turn === turn && this.consentTurn.kind === "hosting"))
       throw Error("Wait for a separate access request after the Sandbox change.");
     if (confirmed === true && pending?.approved && pending.name === name && pending.phone === phone &&
@@ -5057,6 +5097,7 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
       this.lineExcerpt = undefined;
       throw Error("Private response not sent. Wait for a fresh request.");
     }
+    this.privateReplyTurn = turn;
     this.suppressReflectedOutput = true;
     this.auditor?.suppressOutput();
     return {ok:true, readback_sent:true, action, saved:false};
@@ -6448,7 +6489,7 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
   }
 
   private quietMoment(): boolean {
-    return !this.fixture && !this.menu && !this.startingRecording && !this.recording && !this.clipPending && !this.orchestrating
+    return !this.readbackInProgress() && !this.fixture && !this.menu && !this.startingRecording && !this.recording && !this.clipPending && !this.orchestrating
       && Date.now() - Math.max(this.lastSpeechAt, this.lastWatchCueAt) >= QUIET_MS;
   }
 
@@ -6524,6 +6565,11 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
   private sendLive(message: unknown, privateSpeech = false, replyTurn?: number): void {
     if (!this.live || this.live.readyState !== WebSocket.OPEN) return;
     const outgoing = message as { type?: string; content?: unknown; event_id?: string };
+    if (!privateSpeech && this.readbackInProgress() &&
+        (outgoing.type === "session.commentary.append" || outgoing.type === "session.thinking.append")) {
+      this.timing("live.withheld", {type:outgoing.type, reason:"readback"});
+      return;
+    }
     const eventId = this.liveEventId(outgoing);
     if (privateSpeech) this.liveCommands.get(eventId)!.privateSpeech = true;
     const lane = /^session\.(thinking|commentary|instructions)\.append$/.exec(String(outgoing.type ?? ""))?.[1];
@@ -6921,6 +6967,9 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
     this.lastTranscriptEndMs = null;
     this.heard = [];
     this.lastHandoff = null;
+    this.accessHandoff = undefined;
+    this.privateTranscriptThrough = undefined;
+    this.privateReplyTurn = undefined;
     this.suppressReflectedOutput = false;
     this.pendingAccess = null;
     this.accessRequestTurn = -1;

@@ -148,7 +148,8 @@ test("untrusted readback uses a single quoted data value, with no held or diagno
 
 test("wait language and local resumption gate notices, with bounded final warning deferral",async t=>{
   t.mock.timers.enable({apis:["Date"],now:1000000});
-  for (const delta of ["Wait, what's the weather?","I can't wait","wait time","don't talk about it","Wait, cancel that."]) {
+  for (const delta of ["Wait, what's the weather?","I can't wait","wait time","don't talk about it","Wait, cancel that.",
+    "The test fails silently.", "Hold on, what about the other one?", "It can wait until tomorrow."]) {
     const {v,sent}=speechFixture();
     v.appendTranscript("caller",{delta});
     await v.receiveDelegation("weather",0);
@@ -178,6 +179,45 @@ test("wait language and local resumption gate notices, with bounded final warnin
   assert.equal(local.v.silenceRequested,false);
   await local.v.sendCallNotice();
   assert.match(local.sent.at(-1).content,/call back/);
+});
+
+test("readbacks defer notices without spending an attempt or replaying commentary",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:3400000});
+  const {v,sent}=speechFixture();
+  v.pendingAccess={approved:false};
+  await v.sendCallNotice();
+  assert.equal(v.notice,undefined);
+  assert(v.frontendAppend("say",{text:"stale"}).withheld);
+  v.pendingAccess=null;
+  v.privateSpeech={};
+  v.privateReplyTurn=v.callerTurn;
+  await v.sendCallNotice();
+  assert.equal(sent.length,0);
+  v.callerTurn++;
+  await v.sendCallNotice();
+  assert.equal(sent.length,1);
+  assert.match(sent[0].content,/call back/);
+  assert(v.privateSpeech);
+  assert.deepEqual(v.heldAppends,[]);
+});
+
+test("withheld announcement prevents playback but preserves accepted Compaction",async()=>{
+  const {v}=speechFixture();
+  v.orchestratorWake=true;
+  v.orchestratorQueue=["[harness event] test"];
+  let clips=0, steps=0;
+  const focuses=[];
+  v.startCompaction=async focus=>focuses.push(focus);
+  v.playAudio=async()=>{clips++;return {ok:true}};
+  v.orchestratorModel=async()=>{
+    if (++steps>1) return [];
+    v.speechRevision++;
+    return ["play_audio","say","compact_context"].map(name=>({type:"function_call",name,call_id:name,
+      arguments:JSON.stringify({path:"personal/test.wav",text:"Playing a clip.",focus:"remember this"})}));
+  };
+  await v.runOrchestrator();
+  assert.equal(clips,0);
+  assert.deepEqual(focuses,["remember this"]);
 });
 
 test("late backchannel gets one speech-only reconsideration without caller data or repeated actions",async()=>{

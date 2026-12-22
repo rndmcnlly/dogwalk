@@ -1924,16 +1924,19 @@ async def run_protocol(identity: str) -> None:
         # A personal voice note crosses a SQLite chunk boundary. Replay a window
         # across that boundary without uploading the WAV or running ffmpeg.
         await mocks.send_live(dtmf("6"))
-        await wait_for(outputs_back("record-note"), 15)
+        # A successful recording suspends the model loop. Its tool receipt
+        # returns to the model only when the saved recording wakes it.
+        await next_matching(mocks.live_messages, lambda m: m.get("type") == "session.instructions.append"
+                            and "now recording a voice note" in m.get("content", ""), 15)
         recall = OrchestratorMock.tool_output("recall")
         assert recall["ok"] and recall["value"][0] == 2 and recall["value"][1] >= 1 and recall["value"][2], recall
         assert recall["value"][3:] == [[], [OrchestratorMock.tool_output("native")["value"][-1], 12], True], recall
-        assert OrchestratorMock.tool_output("record-note")["ok"]
         pcm = base64.b64encode(b"\x10\x10\xf0\xef" * 12000).decode()
         for _ in range(6):
             await mocks.send_live({"type": "session.input_audio.append", "audio": pcm})
         await mocks.send_live(dtmf("#"))
         await wait_for(outputs_back("replay-note"), 15)
+        assert OrchestratorMock.tool_output("record-note")["ok"]
         replay = OrchestratorMock.tool_output("replay-note")
         assert replay["playback_confirmed"] and replay["seconds"] == 1 and replay["source_seconds"] == 6, replay
         assert any('recording_saved: {"path":"personal/' in line and '"silent":false' in line

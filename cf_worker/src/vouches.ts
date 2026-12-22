@@ -91,7 +91,10 @@ export class PrivateSpeech {
     // read. Vouch decisions always require every international digit.
     const variants = [`+${digits}`, digits];
     if (/^1\d{10}$/.test(digits)) variants.push(digits.slice(1));
-    return variants.some(number => actual === number || actual === expected.replace(`+${digits}`, number));
+    // Accept only the same bounded preambles as consent questions. Never
+    // search for a substring, or relax the match for a public excerpt.
+    return ["", "Let me check.", "One moment."].map(normalize).some(prefix =>
+      variants.some(number => actual === prefix + number || actual === prefix + expected.replace(`+${digits}`, number)));
   }
   get deliveredExcerpt() {
     return normalize(this.expected) === normalize(this.observed) ? this.excerpt : undefined;
@@ -154,13 +157,19 @@ export function mentionsPhone(text: string, phones: (string | null)[], web = fal
   const decoded = text.normalize("NFKC").replace(/%([0-9a-f]{2})/gi,
     (_, code) => String.fromCharCode(parseInt(code,16)));
   const runs = normalize(decoded.replace(/[\r\n]/g, "|")).match(/\d+/g) ?? [];
+  // Only exempt short runs in a recognized non-phone context. Check long
+  // sequences against the original input, even across punctuation.
+  const ordinary = web && !/\b(?:area[-_ +]*code|phone|telephone|calling|dial|exchange|prefix|number|lookup|reverse|mobile|tel|NPA|NXX)\b/i.test(decoded)
+    ? decoded.replace(/\b(?:python|node(?:\.js)?|ruby|java|go)[ /+_-]+v?\d{1,2}\.\d{1,2}\b|\b(?:https?|status[-_ ]code)[ /+_-]+[1-5]\d\d\b|\b\d{3,5}\s*(?:[kmgt]i?b|mhz|ghz)\b|\b(?:19|20)\d\d(?=[ /+_-]+(?:tax|elections?|calendar|holidays?|budget|release)\b)/gi,"|")
+    : decoded;
+  const shortRuns = ordinary === decoded ? runs : normalize(ordinary).match(/\d+/g) ?? [];
   return phones.some(phone => {
     if (!phone || !E164.test(phone)) return false;
     if (runs.some(digits => digits.includes(phone.slice(1).slice(-10)))) return true;
     if (!web) return false;
     const national = phone.startsWith("+1") ? phone.slice(2) : phone.slice(1);
-    return runs.some(digits => digits.includes(national.slice(0,6)) || digits.includes(phone.slice(1,7)) ||
-      (digits.length >= 3 && (national.startsWith(digits) || phone.slice(1).startsWith(digits))));
+    return runs.some(digits => digits.includes(national.slice(0,6)) || digits.includes(phone.slice(1,7))) ||
+      shortRuns.some(digits => digits.length >= 3 && (national.startsWith(digits) || phone.slice(1).startsWith(digits)));
   });
 }
 
