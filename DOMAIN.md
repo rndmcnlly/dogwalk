@@ -151,7 +151,7 @@ One file is in focus at a time. A Workspace video stays in the Sandbox; the Orch
 
 **Context:** Voice Interaction
 
-The cost of the Voice Call covers the Orchestrator (including Auditor usage), Voice Frontend and telephone connections. The User can ask at any time for this estimate, Agent inference and their combined cost. Agent inference counts increases reported across Agent Sessions while the call is attached. Reports can lag, and work can continue after hangup. Both estimates exclude Sandbox hosting and web services.
+The cost of the Voice Call covers the Orchestrator (including Auditor usage), Voice Frontend and telephone connections. The User can ask at any time for this estimate, Agent inference and their combined cost. Agent inference counts increases reported across Agent Sessions while the call is attached. Reports can lag, and work can continue after hangup. Both estimates exclude Sandbox hosting, web services and standalone inference requests made by scripts. For standalone inference, agree on data, purpose, provider, model, attempts and spending before sending data. Report usage and charges separately, explicitly stating unknowns.
 
 The ordinary Voice Call has a one-hour limit. At 15, 30, 45 and 55 minutes the harness asks the Voice Frontend to say the elapsed time and cumulative call estimate, or that the estimate is unavailable. It adds a separate amount for any recorded Agent inference. The last notice also gives the remaining time and explains that the User can call back. Reconnecting within a Voice Call keeps its original clock. At the limit the call ends with a spoken explanation. A new call starts a new clock; ongoing Agent work continues.
 
@@ -383,6 +383,13 @@ Agent-held session history, and other state in the deleted Sandbox do not.
 Replacement after explicit provider-side deletion is exceptional reconciliation.
 Paused and stopped Sandboxes retain identity and durable filesystem state and
 are resumed in place, until reaped (see Identity and Hosting Lifecycle).
+
+The User can inspect hosting without waking the Sandbox. Agent Connection state
+alone says nothing about whether compute is running. By voice the User can start
+(including resume or first provision), pause (freeze memory) or stop (end
+processes) after hearing the consequences and confirming. Pause and stop require
+a running Sandbox and verified idle Agent work. Neither deletes files. A later
+Workspace request can wake it again. Storage charges may continue during sleep.
 
 Hanging up leaves runnable Prompt Turns working. Dogwalk keeps the current
 Sandbox awake while it can verify that work and protects it from routine

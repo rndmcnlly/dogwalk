@@ -134,6 +134,25 @@ and `/etc/profile.d/dogwalk.sh` (for shells) alias it to `OPENAI_API_KEY`. The W
 only the name. Daytona's egress proxy substitutes the value into HTTPS headers, so the
 Sandbox holds a `dtns_` placeholder; see `../SANDBOX_AGENT_GATEWAY.md`.
 
+For a standalone request from a script, see the verified TLS client example in
+[`sandbox_opencode_agents.md`](../sandbox_opencode_agents.md), installed as the
+Agent's global instructions. The guest mount uses the guest key under the same
+alias. Debian's `ca-certificates` supplies the system bundle; an isolated
+Python client may otherwise choose a different CA set. Check presence of the
+alias, bundle readability, then the certificate error or HTTP status from the
+approved request. A trust failure alone does not identify an intermediary.
+No credential or network probe is required to construct the client with a
+synthetic placeholder. Agent Session accounting cannot price these requests.
+
+`inspect_sandbox` reads hosting without activation. `control_sandbox` uses the
+ordinary on-demand path for start/resume. Pause and stop check the projection,
+outstanding access credentials and the live Agent's active sessions, including
+other clients. A failed activity check blocks sleep. Shell jobs and established
+SSH connections can outlive credentials, and another client can start work
+after the check. Finish that work before confirming. A successful request can
+still be in progress: inspect again. Neither sleep operation changes the idle
+policy or prevents later Workspace use from waking the Sandbox.
+
 Root Sandbox creation also mounts the two Daytona project secrets named in
 `src/root_web_secrets.json`. Set each with exactly its listed allowed domain.
 Deploy checks those domains. Agents use REST directly through Daytona. Use a
@@ -177,7 +196,8 @@ wall-clock deadline with `PATCH /sandboxes/{id}/lifecycle-policy` (`timeout_seco
 every twelve hours. The first alarm after reconstruction can renew both early.
 Never rely on WebSocket heartbeats for either clock.
 
-During a call the caller keeps the Sandbox awake. Otherwise check active membership,
+During a call, Workspace use or an explicit start keeps the Sandbox awake until
+hangup or an explicit pause or stop. Otherwise check active membership,
 the exact assignment, running provider state and OpenCode `/api/session/active`.
 After a disconnect or object restart, reconnect and reconcile from the Agent before
 renewing. Never automatically submit another prompt, answer a Permission Request,
