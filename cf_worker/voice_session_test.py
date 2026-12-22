@@ -792,7 +792,7 @@ ORCHESTRATOR_SCRIPT = [
              path=next(re.search(r'recording_saved: \{"path":"([^"]+)"', str(item["content"]))[1]
                        for item in ctx if item.get("role") == "user" and "recording_saved:" in str(item["content"])))
     ]),
-    ("[handoff del-v1]", lambda ctx: [call("v1-read", "vouch_for_number", recipient_phone=BOUND_PHONE, caller_confirmed_readback=True)]),
+    ("[handoff del-v1]", lambda ctx: [call("v1-read", "vouch_for_number", recipient_phone=BOUND_PHONE, caller_confirmed_readback=False)]),
     ("[handoff del-v2]", lambda ctx: [call("v2-set", "vouch_for_number", recipient_phone=BOUND_PHONE, caller_confirmed_readback=True)]),
     ("[handoff del-v2]", lambda ctx: [call("v2-list", "list_vouches")]),
     ("[handoff del-v3]", lambda ctx: [call("v3-read", "retract_vouch", recipient_phone=BOUND_PHONE, caller_confirmed_readback=False)]),
@@ -1932,16 +1932,21 @@ async def run_protocol(identity: str) -> None:
                                            ("Retract my vouch", "v3-read"), ("Yes", "v4-remove")], 1):
             at = 30000 + i * 1000
             if text == "Yes":
-                question = OrchestratorMock.tool_output(f"v{i-1}-read")["readback"]
+                pattern = r"Give plus .*?power to vouch for others\?" if i == 2 else r"Retract your vouch for plus .*?Should I proceed\?"
+                sent = await next_matching(mocks.live_messages, lambda m: m.get("type") == "session.commentary.append"
+                                           and re.search(pattern, m.get("content", "")), 15)
+                question = re.search(pattern, sent["content"])[0]
                 digits = "zero one two three four five six seven eight nine".split()
                 assert "".join(str(digits.index(word)) for word in re.findall(r"\w+", question) if word in digits) == BOUND_PHONE[1:]
-                await mocks.send_live(transcript("output", question, at - 350, at - 50))
+                words = f"Let me check. {question} I need your yes or no." if i == 2 else f"One moment. {question}"
+                await mocks.send_live(transcript("output", words, at - 350, at - 50))
             await mocks.send_live(transcript("input", text, at, at + 500))
             await mocks.send_live(delegation(f"del-v{i}", at + 600))
-            await wait_for(outputs_back(tool), 15)
-        assert "readback" in OrchestratorMock.tool_output("v1-read")
+            if text == "Yes":
+                await wait_for(outputs_back(tool), 15)
+        assert OrchestratorMock.tool_output("v1-read")["readback_sent"]
         assert OrchestratorMock.tool_output("v2-list")["vouches"][0]["phone"] == BOUND_PHONE
-        assert "readback" in OrchestratorMock.tool_output("v3-read")
+        assert OrchestratorMock.tool_output("v3-read")["readback_sent"]
         assert OrchestratorMock.tool_output("v4-remove")["numbers_disconnected"] == 1
 
 

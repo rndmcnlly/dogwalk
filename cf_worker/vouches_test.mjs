@@ -7,7 +7,7 @@ import { stripTypeScriptTypes } from "node:module";
 import vm from "node:vm";
 
 const { outputFiles } = await build({ entryPoints: ["src/vouches.ts"], bundle: true, write: false, format: "esm" });
-const { vouch, retract, listVouches, trackCreate, deleteRevokedSandboxes, confirmsVouch, speakablePhone, normalizeRecipient, vouchQuestion } =
+const { vouch, retract, listVouches, trackCreate, deleteRevokedSandboxes, speakablePhone, normalizeRecipient, vouchQuestion } =
   await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString("base64")}`);
 const db = new DatabaseSync(":memory:");
 db.exec(readFileSync("schema.sql", "utf8"));
@@ -20,6 +20,7 @@ const prepare = sql => {
       return this;
     },
     all() { return { results: stmt.all(...params) }; },
+    first(column) { return stmt.get(...params)?.[column] ?? null; },
     run() { return stmt.run(...params); },
   };
 };
@@ -70,53 +71,6 @@ await clearLiveHangup(env,"recovered");
 await attemptLiveHangup(env,"recovered");
 assert.deepEqual(responses,[204]);
 const phone = i => `+1202555010${i}`;
-const readback = `Voice: ${vouchQuestion("vouch_for_number",phone(2))}`;
-assert(confirmsVouch([readback, "Caller: Yes."], phone(2), "vouch_for_number"));
-assert(!confirmsVouch([readback, "Caller: Yes."], phone(2), "retract_vouch"));
-assert(!confirmsVouch([`Voice: Confirm ${speakablePhone(phone(2))}?`, "Caller: Yes."], phone(2), "vouch_for_number"));
-for (const reply of ["cancel", "no", "yes, wait", "a different number", "what time is it?"])
-  assert(!confirmsVouch([readback, `Caller: ${reply}`], phone(2)));
-assert(!confirmsVouch(["Caller: Yes"], phone(2)));
-assert(!confirmsVouch([readback, "Caller: Yes"], phone(3)));
-
-// Drive the actual handoff and tool methods across cancellation, a delayed
-// tool result, and an unrelated yes. Only a fresh exchange can authorize.
-const source = readFileSync("src/voice_session.ts", "utf8");
-const methods = ["receiveDelegation", "manageVouch"].map(name => {
-  const start = source.indexOf(`  private async ${name}(`);
-  assert(start > 0);
-  return source.slice(start, source.indexOf("\n  private ", start + 1));
-});
-let mutations = 0;
-const session = vm.runInNewContext(stripTypeScriptTypes(`new class { ${methods.join("\n")}\n}()`), {
-  confirmsVouch, speakablePhone, normalizeRecipient, requiredString: (args, k) => args[k],
-  vouchQuestion, listVouches: () => [], vouch: () => ++mutations,
-});
-Object.assign(session, {userId:1, callSid:"call", callerTurn:0, liveAttached:true, env:{}, heard:[],
-  delegations:new Set(), timing(){}, async record(){}, async orchestratorEvent(){}, async callerCountry(){return "US";}});
-const handoff = (...lines) => {
-  session.takeTranscript = () => lines;
-  return session.receiveDelegation(String(session.callerTurn), 0);
-};
-const change = (turn = session.callerTurn) => session.manageVouch("vouch_for_number",
-  {recipient_phone:phone(2), caller_confirmed_readback:true}, turn);
-await handoff("Caller: Vouch for this number.");
-assert((await change()).readback);
-await handoff(readback, "Caller: Cancel.");
-assert.equal(session.pendingVouch, null);
-await handoff("Caller: Yes.");
-assert((await change()).readback);
-await handoff(readback, "Caller: Yes.");
-const previous = session.callerTurn;
-await handoff("Caller: Wait.");
-await assert.rejects(() => change(previous), /superseded/);
-assert.equal(mutations, 0);
-assert((await change()).readback);
-await handoff(readback, "Silence: 35s", "Caller: Yes.");
-await session.manageVouch("list_vouches", {}, session.callerTurn);
-assert.equal(await change(), 1);
-assert((await change()).readback);
-assert.equal(mutations, 1);
 const lookup = i => db.prepare("SELECT * FROM active_users WHERE home_phone=?").get(phone(i));
 function call(i) {
   const id = lookup(i).id;
@@ -126,7 +80,182 @@ function call(i) {
 db.prepare("INSERT INTO users(identity_hash,home_phone,registered_at) VALUES('root',?,0)").run(phone(1));
 db.exec("INSERT INTO access_root VALUES(1,1)");
 const root = call(1);
-await root(vouch, 2);
+// Drive real delta, Handoff, tool, SQLite and Notebook paths. Only the
+// speech transport, public web and storage adapter are simulated.
+const bundle = await build({ entryPoints:["src/voice_session.ts"], bundle:true, write:false, format:"esm",
+  loader:{".pcm":"binary",".md":"text"} });
+const { VoiceSession } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { WalkerWeb } = await import("./src/walker_web.ts");
+const sent = [], events = [], searches = [], notes = new Map();
+globalThis.fetch = async (url,init) => {
+  assert.equal(url,"https://api.tavily.com/search");
+  assert.equal(init.redirect,"manual");
+  searches.push(JSON.parse(init.body).query);
+  return Response.json({results:[{url:"https://example.org/path",content:`Example Directory ${phone(1)} listed a fictional business.`}]});
+};
+const session = Object.assign(Object.create(VoiceSession.prototype), {
+  userId:1, identityHash:"root", phone:phone(1), callSid:"call1", liveSessionId:"session",
+  callerTurn:0, liveAttached:true, env:{...env,TAVILY_API_KEY:"fake"}, heard:[], transcript:[], delegations:new Set(),
+  timing(){}, scheduleTranscriptSave(){}, async record(){}, async orchestratorEvent(text){events.push(text)},
+  async callerCountry(){return "US"}, requestReadback(text){sent.push(text); return !this.busy},
+  state:{storage:{transaction:fn => fn({list:()=>notes,put:(k,v)=>notes.set(k,v)})}},
+  web:new WalkerWeb(), liveCommands:new Map(), stopTalking(){}, activeIdentity:async()=>true,
+  async requireAgent(){}, async beginPromptTurn(){throw Error("unexpected Agent dispatch")},
+});
+const live = message => session.handleLiveMessage({data:JSON.stringify(message)});
+let clock = 100;
+const words = (role,delta,overlap=0) => {
+  clock += 100;
+  session.appendTranscript(role,{delta,start_ms:clock-overlap,end_ms:clock+50});
+};
+const voice = text => words("voice",text);
+const handoff = async (text,overlap=0) => {
+  words("caller",text,overlap);
+  await session.receiveDelegation(String(session.callerTurn),clock+50);
+  clearTimeout(session.continuationTimer);
+};
+const change = (confirmed, n=2, name="vouch_for_number", turn=session.callerTurn) =>
+  session.manageVouch(name,{recipient_phone:phone(n),caller_confirmed_readback:confirmed},turn);
+const request = async () => {
+  await handoff("Vouch for this number.");
+  assert((await change(false)).readback_sent);
+  return sent.at(-1);
+};
+const question = vouchQuestion("vouch_for_number",phone(2));
+for (const [speech,answer,overlap] of [
+  ["","Yes"], [question,"No."], [question,"Cancel"], [question,"Maybe"], [question,"Yes, wait"], [question,"Yes",70],
+  [question,"Yes?"], [question+" Or something else?","Yes"], ["Never "+question,"Yes"],
+  [vouchQuestion("vouch_for_number",phone(3)),"Yes"], [vouchQuestion("retract_vouch",phone(2)),"Yes"],
+]) {
+  assert.equal(await request(),question);
+  voice(speech);
+  await handoff(answer,overlap);
+  await assert.rejects(change(true), /consent/);
+  await assert.rejects(change(false), /consent/);
+}
+await request();
+voice(question);
+await session.receiveKeypad("#");
+await handoff("Yes");
+await assert.rejects(change(true), /consent/);
+await request();
+session.liveCommands.set("readback",{type:"session.commentary.append"});
+await live({type:"error",client_event_id:"readback",error:{message:"rejected"}});
+voice(question);
+await handoff("Yes");
+await assert.rejects(change(true), /consent/);
+await request();
+voice(question);
+await handoff("Yes");
+await assert.rejects(change(true,2,"retract_vouch"), /consent/);
+await request();
+voice(question);
+words("caller","Wait");
+clearTimeout(session.continuationTimer);
+await session.forwardContinuation();
+await handoff("Yes");
+await assert.rejects(change(true), /consent/);
+await request();
+voice(question);
+await handoff("Yes");
+await assert.rejects(change(true,3), /consent/);
+await assert.rejects(change(true), /consent/);
+await request();
+voice(question);
+await handoff("Yes");
+const previous = session.callerTurn;
+await handoff("Wait.");
+await assert.rejects(change(true,2,"vouch_for_number",previous), /superseded/);
+session.busy = true;
+await assert.rejects(request(),/not sent/);
+session.busy = false;
+voice(question);
+await handoff("Yes");
+await assert.rejects(change(true),/consent/);
+assert.equal(lookup(2),undefined);
+await request();
+voice("Let me check. ");
+voice(question.slice(0,20));
+voice(question.slice(20)+" I need your yes or no.");
+await handoff("Yes.");
+assert((await change(true)).ok);
+await assert.rejects(change(true),/consent/);
+
+const line = (action,confirmed=false,extra={}) => session.manageLine({action,confirmed,...extra},session.callerTurn,()=>{});
+const ask = async action => {
+  await handoff(`Please ${action} for this line.`);
+  assert((await line(action)).readback_sent);
+  voice(`One moment. ${sent.at(-1)}`);
+};
+await assert.rejects(line("read",true),/consent/);
+await assert.rejects(line("save"),/No public/);
+await assert.rejects(line("full",false,{phone:phone(3)}),/without supplying/);
+await assert.rejects(line("other"),/without supplying/);
+session.identityHash = "other";
+await assert.rejects(line("read"),/unavailable/);
+session.identityHash = "root";
+await ask("prefix");
+await handoff("Yes");
+await assert.rejects(line("full",true),/consent/);
+await ask("full");
+await handoff("No");
+await assert.rejects(line("full",true),/consent/);
+await ask("read");
+await handoff("Yes");
+const receipt = await line("read",true);
+assert(sent.at(-1).includes(speakablePhone(phone(1))));
+const leaked = [];
+session.capture = {append:m=>leaked.push(m)};
+session.auditor = {words:(...args)=>leaked.push(args), audio:(...args)=>leaked.push(args)};
+session.timing = (_,detail)=>{if (detail.content_text || detail.chars) leaked.push(detail)};
+await live({type:"session.output_audio.delta",delta:"AA=="});
+await live({type:"session.output_transcript.delta",delta:sent.at(-1),start_ms:clock+1,end_ms:clock+50});
+assert.deepEqual(leaked,[]);
+session.capture = session.auditor = undefined;
+session.timing = ()=>{};
+await handoff("Thanks");
+assert(!JSON.stringify([receipt,events,session.transcript,session.heard]).includes(speakablePhone(phone(1))));
+assert.equal(searches.length,0);
+for (const input of ["202-555", "two zero two five five five", "%32%30%32%35%35%35",phone(1)])
+  assert(await session.mentionsKnownPhone(input));
+assert(await session.mentionsKnownPhone(speakablePhone(phone(1))));
+for (const prompt of [phone(1),speakablePhone(phone(1)),"202-555"]) {
+  const result = await session.executeOrchestratorToolInner({name:"begin_prompt_turn",
+    arguments:JSON.stringify({alias:"Example",prompt})},session.callerTurn);
+  assert.equal(result.ok,false);
+  assert.match(result.error,/phone number/);
+}
+assert(!await session.mentionsKnownPhone("public information"));
+assert(!await session.mentionsKnownPhone("public information in 2026"));
+for (const action of ["prefix","full"]) {
+  await ask(action);
+  await handoff("Yes");
+  const response = await line(action,true);
+  assert(!JSON.stringify(response).includes("fictional"));
+  assert(!sent.at(-1).includes(phone(1)));
+  voice(sent.at(-1));
+  await handoff("Thanks");
+  await assert.rejects(line(action,true),/consent/);
+}
+assert.deepEqual(searches,['"202-555" original phone exchange assignment',`"${phone(1)}"`]);
+assert(!JSON.stringify([events,session.transcript,session.heard]).includes("fictional"));
+await ask("save");
+await handoff("No.");
+await assert.rejects(line("save",true),/consent/);
+assert.equal(notes.size,0);
+await ask("save");
+await handoff("Yes");
+assert((await line("save",true)).saved);
+assert.equal(notes.size,1);
+assert.match([...notes.values()][0].text,/fictional/);
+assert(![...notes.values()][0].text.includes(phone(1)));
+await ask("prefix");
+await handoff("Yes");
+await line("prefix",true);
+voice("An unrelated result");
+await handoff("Save the excerpt.");
+await assert.rejects(line("save"),/No public/);
+assert.equal(notes.size,1);
 await root(vouch, 3);
 const a = call(2), b = call(3);
 // Independent callers can both enroll numbers without a software quota.
@@ -178,6 +307,7 @@ assert.equal(db.prepare("SELECT count(*) AS n FROM pending_sandbox_creates").get
 assert.equal(lookup(2), undefined);
 await assert.rejects(() => c(vouch, 5)); // Old call resumed after a re-vouch.
 db.exec("UPDATE voice_calls SET ended_at=1 WHERE call_sid='call1'");
+await assert.rejects(line("full"),/unavailable/);
 await assert.rejects(() => root(retract, 4));
 assert(lookup(4));
 console.log("Vouch transactions, uncapped enrollment, cycle, revocation, stale calls and re-admission passed");

@@ -63,6 +63,8 @@ Owns the Root Number, Vouches, the active phone graph, and the call's binding to
 
 Access Control keeps phone numbers out of Agent prompts, Sandbox labels and files. The Voice Agent handles changes directly, with a readback of the number and consequences and a subsequent spoken confirmation. A caller needs only an ordinary phone that presents an active number.
 
+The **calling line** is the admitted Voice Call's caller ID. It identifies neither a person nor their whereabouts. On request the Voice Agent can read it aloud, make one public inquiry using its prefix or full number, or save an unverified excerpt as a Note. Each is a separate decision. A Vouch does not authorize inquiry about its recipient.
+
 ## Context Map
 
 ```text

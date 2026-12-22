@@ -13,15 +13,74 @@ export function vouchQuestion(name: string, phone: string): string {
     : `Give ${speakablePhone(phone)} a workspace and the power to vouch for others?`;
 }
 
-export function confirmsVouch(lines: string[], phone: string, name: string): boolean {
-  const reply = lines.at(-1) ?? "";
-  if (!/^Caller: (yes|yeah|yep|correct|that's right|yes please|yes,? (that's )?correct)[.! ]*$/i.test(reply) ||
-      lines.slice(0, -1).some(line => !line.startsWith("Voice: "))) return false;
-  const normalize = (text: string) => text.toLowerCase()
+function normalize(text: string) {
+  return text.toLowerCase()
     .replace(/\b(zero|oh|one|two|three|four|five|six|seven|eight|nine)\b/g,
       word => word === "oh" ? "0" : String(DIGIT_WORDS.indexOf(word)))
-    .replace(/\bplus\b/g, "+").replace(/[^a-z0-9+]/g, "");
-  return normalize(lines.slice(0,-1).map(line => line.slice(7)).join(" ")) === normalize(vouchQuestion(name, phone));
+    .replace(/\bplus\b/g, "+").replace(/[\s.,?!:;()'’"-]/g, "");
+}
+
+// Only post-request speech counts. Permit a small closed vocabulary of
+// conversation management, never a substring search for the question.
+export class Readback {
+  private voice = "";
+  private answer = "";
+  private after = "";
+  private end = 0;
+  private latest = 0;
+  private invalid = false;
+  approved = false;
+  constructor(readonly name: string, readonly phone: string, readonly call: string,
+    readonly turn: number, readonly question: string) {}
+
+  observe(role: "caller" | "voice", text: string, start: number, end: number) {
+    if (!text.trim() && !this.voice) return;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start ||
+        this.voice.length + this.answer.length + this.after.length + text.length > 2048) this.invalid = true;
+    if (this.invalid) return;
+    if (role === "caller") {
+      if (start < this.end || this.after || this.approved) this.invalid = true;
+      this.answer += text;
+    } else if (this.answer) {
+      this.after += text;
+    } else {
+      this.voice += text;
+      this.end = Math.max(this.end, end);
+    }
+    this.latest = Math.max(this.latest, start);
+  }
+
+  confirm(turn: number, offset: number) {
+    const before = normalize(this.voice);
+    const question = normalize(this.question);
+    const fillers = ["", "Let me check.", "One moment."].map(normalize);
+    this.approved = !this.invalid && turn === this.turn + 1 && this.latest <= offset &&
+      fillers.some(prefix =>
+        before === prefix + question || before === prefix + question + "ineedyouryesorno") &&
+      fillers.includes(normalize(this.after)) &&
+      /^(yes|yeah|yep|correct|that's right|yes please|yes,? (that's )?correct)[.! ]*$/i.test(this.answer.trim());
+    return this.approved;
+  }
+}
+
+// Short-lived evidence that the quoted excerpt offered for saving matches
+// the words observed. Never persist or return this buffer.
+export class PrivateSpeech {
+  private observed = "";
+  constructor(private expected: string, private excerpt?: string) {}
+
+  observe(text: string) {
+    this.observed = (this.observed + text).slice(0,2048);
+  }
+  // A holding phrase followed by an interruption is not the end of a
+  // number read. Keep suppressing if the digits could still be on the way.
+  get canClose() {
+    return this.excerpt ? Boolean(this.observed.trim()) :
+      normalize(this.observed).includes(normalize(this.expected).replace(/\D/g, ""));
+  }
+  get deliveredExcerpt() {
+    return normalize(this.expected) === normalize(this.observed) ? this.excerpt : undefined;
+  }
 }
 
 // A phone number as the Voice Agent reads it back: digit by digit, in the groups a listener
@@ -69,6 +128,55 @@ export function normalizeRecipient(raw: string, callerInUs: boolean): { phone: s
 // A retried webhook or a delayed tool cannot act for a later occupant of this number.
 const sponsor = `SELECT u.id FROM active_users u JOIN voice_calls c ON c.user_id=u.id
   WHERE u.id=?1 AND c.call_sid=?2 AND c.ended_at IS NULL AND c.phone_number=u.home_phone`;
+
+export async function callingLine(db: D1Database, user: number, call: string, identity: string) {
+  return db.prepare(`SELECT home_phone FROM active_users WHERE id=(${sponsor}) AND identity_hash=?3`)
+    .bind(user, call, identity).first<string>("home_phone");
+}
+
+// Reject ordinary punctuation, spoken digits and URL escapes as well as E.164.
+export function mentionsPhone(text: string, phones: (string | null)[]) {
+  const decoded = text.normalize("NFKC").replace(/%([0-9a-f]{2})/gi,
+    (_, code) => String.fromCharCode(parseInt(code,16)));
+  const digits = normalize(decoded).replace(/\D/g, "");
+  return phones.some(phone => {
+    if (!phone || !E164.test(phone)) return false;
+    if (digits.includes(phone.slice(1).slice(-10))) return true;
+    const national = phone.startsWith("+1") ? phone.slice(2) : phone.slice(1);
+    return digits.includes(national.slice(0,6)) || digits.includes(phone.slice(1,7)) ||
+      (digits.length >= 3 && (national.startsWith(digits) || phone.slice(1).startsWith(digits))) ||
+      new RegExp(`\\b${national.slice(0,3)}\\b`).test(decoded);
+  });
+}
+
+export const lineQuestions = {
+  read: "Caller ID identifies a line, not a person. Anyone listening could hear the full number. Shall I read it aloud?",
+  prefix: "Tavily may keep the search. Results can be outdated. No note will be saved. May I send just this line's area code and exchange to Tavily for one public search?",
+  full: "Tavily may keep the search. A match cannot identify you. No note will be saved. May I send this line's full phone number to Tavily for one public search?",
+  save: "Save the last public excerpt as an unverified note for anyone using this line to read on future calls?",
+};
+export type LineAction = keyof typeof lineQuestions;
+
+export function lineQuery(action: "prefix" | "full", phone: string) {
+  if (action === "full") return `"${phone}"`;
+  if (!/^\+1\d{10}$/.test(phone)) throw Error("Prefix search requires a North American number.");
+  return `"${phone.slice(2,5)}-${phone.slice(5,8)}" original phone exchange assignment`;
+}
+
+// One bounded, untrusted excerpt. Drop links, numbers and contact details
+// before anything can be spoken or offered for saving.
+export function publicExcerpt(results: unknown) {
+  if (!Array.isArray(results)) return;
+  for (const row of results) {
+    if (typeof row?.snippet !== "string" || typeof row.url !== "string") continue;
+    const host = new URL(row.url).hostname;
+    if (!/^[a-z.-]+$/i.test(host)) continue;
+    const text = row.snippet.replace(/\S*(?:@|https?:|www\.|\p{N})\S*/giu, " ")
+      .replace(/\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b/gi, " ")
+      .replace(/[^\p{L} .,!?'-]+/gu," ").replace(/\s+/g," ").trim().slice(0,240);
+    if (text.length >= 12) return `Unverified public snippet from ${host.replaceAll(".", " dot ")}: ${text}`;
+  }
+}
 
 export async function listVouches(db: D1Database, user: number, call: string) {
   const rows = await db.prepare(`SELECT u.home_phone AS phone FROM vouches v
