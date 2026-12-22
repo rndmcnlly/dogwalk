@@ -7,6 +7,89 @@ import { fileURLToPath } from "node:url";
 
 const frame = (v = 3000) => new Uint8Array(new Int16Array(4800).fill(v).buffer);
 const tick = () => new Promise(resolve => setImmediate(resolve));
+const gemini = {AUDITOR_MODEL:"gemini-helium",AUDITOR_GEMINI_API_KEY:"auditor-key"};
+const review = {trigger:"routine",seconds:1,transcript:"caller: hello",notes:[],dropped:0,
+  input_cutoff_ms:1000,caller_only:false,audio:btoa("ab".repeat(8000))};
+function reply(value, finishReason="STOP") {
+  return Response.json({
+    candidates:[{finishReason,content:{parts:[{thought:true,text:"private"},{text:JSON.stringify(value)}]}}],
+    usageMetadata:{promptTokenCount:1000,cachedContentTokenCount:200,candidatesTokenCount:20,
+      thoughtsTokenCount:30,totalTokenCount:1050},
+  });
+}
+
+test("direct Helium keeps bounded WAV and notes, resets on caller-only and preserves urgent wakes",async t=>{
+  const VoiceSession=await voiceClass();
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:100000});
+  const requests=[],events=[],charges=[],logs=[];
+  assert.throws(()=>auditorListener({AUDITOR_MODEL:"gemini-helium",ORCHESTRATOR_API_KEY:"other"},()=>{}));
+  assert.equal(auditorListener({},()=>{}),undefined);
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    requests.push({url,init,body:JSON.parse(init.body)});
+    return reply(requests.length===3 ? {kind:"urgent",text:"caller reversal",missed_speech:true}
+      : {kind:"silent",note:"mixed observation"});
+  });
+  const v=new VoiceSession({blockConcurrencyWhile(){},waitUntil(){}},gemini);
+  Object.assign(v,{liveAttached:true,liveSessionId:"leg",silenceRequested:true,
+    record:(type,detail)=>logs.push([type,detail]),recordSpend:(...args)=>charges.push(args),
+    orchestratorEvent:async (text,wake)=>events.push([text,wake])});
+  v.startAuditor();
+  for(let i=0;i<3;i++){
+    if(i===2) v.auditor.suppressOutput();
+    v.auditor.words("voice","mixed");
+    v.auditor.words("caller","stop");
+    for(let j=0;j<7;j++) v.auditor.audio("caller",new Uint8Array(48000),Date.now());
+    t.mock.timers.tick(30000);
+    await tick();
+  }
+  v.stopAuditor();
+  assert.equal(requests.length,3);
+  const {url,init,body}=requests[0];
+  assert.equal(url,"https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent");
+  assert.equal(init.headers["x-goog-api-key"],"auditor-key");
+  assert.equal(init.redirect,"error");
+  assert.equal(body.tools,undefined);
+  assert.equal(body.generationConfig.thinkingConfig.thinkingLevel,"MINIMAL");
+  assert.equal(body.generationConfig.responseJsonSchema.properties.missed_speech.type,"boolean");
+  const parts=requests[1].body.contents[0].parts;
+  assert.deepEqual(JSON.parse(parts[2].text).prior_observations,["mixed observation"]);
+  const wav=Buffer.from(parts[1].inlineData.data,"base64");
+  assert.equal(wav.toString("ascii",0,4),"RIFF");
+  assert.equal(wav.readUInt32LE(24),8000);
+  assert.equal(wav.length,96000+44);
+  const last=requests[2].body.contents[0].parts;
+  assert.equal(last.length,2);
+  assert.equal(JSON.parse(last[0].text).caller_only,true);
+  assert.doesNotMatch(JSON.stringify(last),/mixed/);
+  assert.equal(events.length,1);
+  assert.equal(events[0][1],true);
+  assert.match(events[0][0],/"check_in":false/);
+  assert.equal(charges.length,3);
+  assert.equal(charges[0][1],(800*1.5+200*.075+50*7.5)/1e6);
+  assert.deepEqual(charges[0][3],{purpose:"auditor",model:"gemini-helium"});
+  assert.doesNotMatch(JSON.stringify(logs),/private|mixed observation|auditor-key/);
+});
+
+test("Helium meters partial responses, rejects HTTP errors and aborts slow or cancelled reviews",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const charges=[];
+  const l=auditorListener(gemini,(model,usage,detail)=>charges.push({usage,detail}));
+  const mock=t.mock.method(globalThis,"fetch",async()=>reply({kind:"urgent",text:"partial"},"MAX_TOKENS"));
+  await assert.rejects(l.review(review));
+  assert.equal(charges[0].detail.failed,true);
+  assert.equal(charges[0].usage.output_tokens,50);
+  mock.mock.mockImplementation(async()=>Response.json({error:{message:"sensitive"}},{status:429}));
+  await assert.rejects(l.review(review),/Incomplete Auditor review/);
+  mock.mock.mockImplementation((_,{signal})=>new Promise((_,reject)=>signal.addEventListener("abort",()=>reject(Error("aborted")))));
+  const slow=l.review(review);
+  t.mock.timers.tick(15000);
+  await assert.rejects(slow,/aborted/);
+  const active=l.review(review);
+  l.close();
+  await assert.rejects(active,/aborted/);
+  await assert.rejects(l.review(review),/closed/);
+  assert.equal(mock.mock.callCount(),4);
+});
 
 async function voiceClass() {
   const bundle = await build({
@@ -322,7 +405,10 @@ test("no custom host, no tools, independent socket cursor, rollover", async t =>
   const padded = btoa("\x34\x12".repeat(120001));
   for (let i=0; i<37; i++)
     await l.review({trigger:"routine",seconds:30,transcript:"hello",notes:["old"],audio:i===35?padded:btoa("ab")});
+  await l.review({...review,caller_only:true});
   l.close();
+  assert.equal(frames[37].previous_response_id,undefined);
+  assert.equal(frames[37].input.at(-1).content.length,2);
   assert.equal(frames[0].store,false);
   assert.equal(frames[0].tools,undefined);
   assert.equal(frames[1].previous_response_id,"r1");

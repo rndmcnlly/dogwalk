@@ -27,6 +27,7 @@ export interface Env {
   OPENAI_LIVE_MODEL?: string;
   ORCHESTRATOR_MODEL?: string;
   AUDITOR_MODEL?: string;
+  AUDITOR_GEMINI_API_KEY?: string;
   PLAYTEST_AUDIO?: R2Bucket;
   ROOT_CAPTURE_UNTIL?: string;
   ORCHESTRATOR_PRICE_MODEL?: string;

@@ -103,6 +103,7 @@ try {
   });
   for (const sid of ["root","root","other"])
     spend.run(sid, "orchestrator", 0.02, '{"model":"listener","purpose":"auditor"}');
+  env.AUDITOR_MODEL = "gemini-helium";
   const split = await currentCallCost(env, "root");
   assert.deepEqual(split.auditor_models, ["listener"]);
   assert.equal(split.auditor_usd, 0.04);

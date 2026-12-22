@@ -25,6 +25,7 @@ npx wrangler secret put DAYTONA_API_KEY
 npx wrangler secret put DOGWALK_IDENTITY_SECRET
 npx wrangler secret put OPENAI_API_KEY          # dogwalk-voice-frontend
 npx wrangler secret put ORCHESTRATOR_API_KEY    # dogwalk-orchestrator
+npx wrangler secret put AUDITOR_GEMINI_API_KEY # dedicated paid Gemini Developer API project
 npx wrangler secret put OPENAI_WEBHOOK_SECRET
 npx wrangler secret put ADMIN_PASSWORD
 npx wrangler secret put TAVILY_API_KEY         # public search and extraction
@@ -40,7 +41,7 @@ Keys page (monthly spend per key) say what costs what (issue #57):
 | Key | Holder | Carries |
 |---|---|---|
 | `dogwalk-voice-frontend` | Worker secret `OPENAI_API_KEY` | GPT-Live accept, sideband, hangup |
-| `dogwalk-orchestrator` | Worker secret `ORCHESTRATOR_API_KEY` | Orchestrator, Memory writer, next-call greeting |
+| `dogwalk-orchestrator` | Worker secret `ORCHESTRATOR_API_KEY` | Orchestrator, Memory writer, next-call greeting, optional Astra Auditor |
 | `dogwalk-sandbox-agents` | Daytona project secret `DOGWALK_OPENAI_API_KEY` | Root Sandbox only |
 | `dogwalk-dev-laptop` | `OPENAI_API_KEY` in the repository-root `.env` | `delegation_probe.py`, `orchestrator_spike.py` |
 
@@ -508,11 +509,25 @@ The Voice Agent has three components (see `../DOMAIN.md`). The Voice Frontend is
 delegation (a Handoff) when the caller asks about work. It uses the provider's
 default speech eagerness (`medium`). Both 1.2 and 1.1 use the same
 [plain-language delegation policy](https://developers.openai.com/api/docs/guides/live-prompting).
-The Auditor (`src/auditor.ts`) listens independently on a separate Responses
-WebSocket using the Orchestrator credential. `AUDITOR_MODEL` selects an
-audio-capable catalog entry; remove it to disable listening. Custom
-Orchestrator hosts disable the Auditor. The production setting applies to all
-admitted calls. It receives a narrowband mono mix of reflected caller and
+The Auditor (`src/auditor.ts`) listens independently. `AUDITOR_MODEL` applies
+to **all admitted calls**. Remove the variable to disable listening. No automatic
+provider fallback occurs.
+
+- `gemini-helium` (playtest default) sends inline 8 kHz WAV to Google's
+  Gemini Developer API with minimal thinking and structured JSON. Before
+  rollout verify paid billing, review [retention](../ACCESS_THREAT_MODEL.md)
+  and provision `AUDITOR_GEMINI_API_KEY` on the voice Worker only. A missing
+  secret records `auditor.failed` with `trigger: configuration` and leaves
+  calls running without reviews. The endpoint is fixed, independent of
+  Orchestrator configuration. Each request includes bounded private notes
+  and up to six seconds of previous audio for continuity. Allow 15 seconds
+  per request, with no retries. Budget for uncached input.
+- `gpt-6.3-astra` uses a separate OpenAI Responses WebSocket and the
+  Orchestrator credential. Custom Orchestrator hosts disable this listener.
+  Its ephemeral cursor holds up to 18 minutes of history. On rollover or
+  reconnect the next review gets notes and up to six seconds of prior audio.
+
+The Auditor receives a narrowband mono mix of reflected caller and
 assistant audio with provisional transcript deltas. Output uses its media
 offsets anchored to receipt time; input has no media timestamps. This cannot establish
 handset playout. Recording, fixture and keypad menu intervals are excluded.
@@ -521,9 +536,8 @@ Active windows run at 30 seconds, accelerated at a Handoff or recognized
 correction, at least 10 seconds between starts. Silence defers routine work.
 One review runs at a time. Hangup drains the tail without waking; replacement
 or revocation cancels. A stalled review may lose older pending frames (45 s
-buffer). A separate, ephemeral provider cursor holds up to 18 minutes of
-history. On rollover or reconnect seed the next review with bounded private
-notes and up to six seconds from the previous mix. Fresh legs start clean.
+buffer). Fresh legs start clean. Switching to caller-only starts a new
+listening history with no earlier audio, notes or provider cursor.
 The Auditor saves no audio in storage or timing logs. `auditor.review` reports dropped frames, seconds, latency,
 usage, continuation and cost (`orchestrator` spend, `purpose: auditor`).
 `auditor.finding` records disposition, recovery decision and Worker epoch
