@@ -4423,12 +4423,13 @@ export class VoiceSession {
     const sameCall = () => this.liveAttached && this.callSid === callSid;
     // Diagnostics belong to the call that asked, even when a later call is attached by the end.
     const scope = { callSid, liveSessionId: null };
-    let stored = false;
+    let attempted: MemoryVersion | undefined;
     let stage = "provider";
     const drafts: number[] = [];
     try {
       const text = await this.writeMemory(snapshot, focus, callSid, drafts);
       const version: MemoryVersion = { ts: Date.now(), call_sid: callSid ?? "", chars: text.length, text };
+      attempted = version;
       // Everything added since lies after the cut. A backstop cut past it leaves nothing to do.
       const atHangup = Boolean(cut && "through" in cut);
       stage = "storage";
@@ -4438,7 +4439,6 @@ export class VoiceSession {
         await this.cutContext(start, atHangup ? "hangup compaction" : "compaction", callSid, version);
         return start;
       });
-      stored = true;
       stage = "reporting";
       await this.record("orchestrator.compaction", { ms: Date.now() - started, memory_chars: version.chars, removed_items: Math.max(index, 0),
         draft_chars: drafts, call_ended: !sameCall(), ...(atHangup ? { at_hangup: true } : {}) }, scope);
@@ -4446,13 +4446,18 @@ export class VoiceSession {
       // to tell them; a voluntary compaction's outcome waits for the next woken step.
       if (sameCall()) await this.orchestratorEvent(`[harness event] context_compacted: ${JSON.stringify({ memory_chars: version.chars, removed_items: Math.max(index, 0) })}`, Boolean(focus.trim()));
     } catch (error) {
+      if (this.forgotten || this.forgetting) return;
+      // A Sandbox reset can replace the conversation after the transaction
+      // commits. The published version identifies that commit, even on error.
+      const stored = attempted !== undefined && this.memory === attempted;
       // Provider and storage exceptions can echo private input.
       const cause = error instanceof MemoryFailure ? error.code
         : error instanceof Error && error.name === "TimeoutError" ? "timeout" : stage;
-      const message = `Memory update failed: ${cause}`;
+      const message = stored ? `Memory stored; Compaction interrupted: ${cause}` : `Memory update failed: ${cause}`;
       await this.record("orchestrator.compaction.failed", { ms: Date.now() - started, memory_stored: stored, draft_chars: drafts, cause, message }, scope);
-      const note = stored ? "Your new Memory is pinned, but reporting the update failed."
-        : "Your previous Memory stands; nothing was cut.";
+      const note = !stored ? "Your previous Memory stands; nothing was cut."
+        : cause === "context_changed" ? "Your new Memory is pinned. The replacement conversation was left intact."
+        : "Your new Memory is pinned, but reporting the update failed.";
       if (sameCall()) await this.orchestratorEvent(`[harness event] compaction_failed: ${JSON.stringify({ error: message, note })}`, Boolean(focus.trim()));
     }
   }
@@ -4622,8 +4627,10 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
       });
       if (all.length > MAX_CONTEXT_ARCHIVES) await tx.delete(all.slice(0, -MAX_CONTEXT_ARCHIVES).map(item => item.key));
     });
-    if (this.orchestratorContext !== context) throw new MemoryFailure("context_changed");
+    // Memory survives a Sandbox reset; the former conversation does not.
+    if (this.forgotten || this.forgetting) throw new MemoryFailure("context_changed");
     if (version) this.memory = version;
+    if (this.orchestratorContext !== context) throw new MemoryFailure("context_changed");
     if (!start) return;
     this.replayBoundary = undefined;
     this.orchestratorContext = context.slice(start);

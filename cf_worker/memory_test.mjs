@@ -41,6 +41,19 @@ const bundle = await build({
         if(scenario==="/rollback") state.storage={transaction:fn=>db.transaction(async tx=>{
           await fn(tx); throw Error("sensitive storage failure");
         })};
+        if(scenario==="/reset" || scenario==="/forget") state.storage={transaction:async fn=>{
+          await db.transaction(fn);
+          v.orchestratorContext=[{role:"user",content:"replacement"}];
+          if(scenario==="/forget"){
+            v.forgetting=true;
+            v.memory=null;
+            await db.deleteAll();
+          } else {
+            await db.put("orchestrator_context",v.orchestratorContext);
+            v.liveAttached=true;
+            v.orchestratorEvent=async text=>events.push(["notification",text]);
+          }
+        }};
         if(scenario==="/cut"){
           await db.put("call_marks",[{call_sid:"two",context_index:3}]);
           state.storage={put:db.put.bind(db),transaction:fn=>db.transaction(async tx=>{
@@ -88,6 +101,7 @@ const bundle = await build({
         }
         await writing;
         const durable=await db.get("orchestrator_memory");
+        if(scenario==="/forget") return Response.json([v.memory,durable??null,events]);
         return Response.json({chars:durable.chars,same:durable.text===v.memory.text,
           context:v.orchestratorContext,stored:await db.get("orchestrator_context"),marks:await db.get("call_marks"),
           versions:(await db.get("orchestrator_memory_versions"))?.length??0,
@@ -129,6 +143,15 @@ try {
     assert.equal(r.requests.length,scenario==="incomplete"?2:["overflow","rollback"].includes(scenario)?3:1);
   }
   assert.deepEqual(await run("skip/skip"),[["orchestrator.compaction.skipped",{reason:"call_changed"},{callSid:"one",liveSessionId:null}]]);
+  const reset=await run("reset/reset");
+  assert(reset.same && reset.versions===1 && reset.chars<11999);
+  assert.deepEqual(reset.context,reset.stored);
+  assert.deepEqual(reset.context.map(x=>x.content),["replacement"]);
+  assert.equal(reset.events[0][0],"orchestrator.compaction.failed");
+  assert.equal(reset.events[0][1].cause,"context_changed");
+  assert.equal(reset.events[0][1].memory_stored,true);
+  assert.match(reset.events[1][1],/new Memory is pinned.*replacement conversation/);
+  assert.deepEqual(await run("forget/forget"),[null,null,[]]);
   const cut=await run("cut/cut");
   assert.equal(cut.archives,1);
   assert.deepEqual(cut.context,cut.stored);
