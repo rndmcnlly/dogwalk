@@ -75,7 +75,9 @@ carries in the $58.45 the Platform showed for November before the ledger existed
 
 Ask “What has this call cost so far?” or “How much of that was orchestration?”
 `current_call_cost` scopes the query to the attached Call SID. It sums recorded
-Orchestrator charges across models including prewarm, estimates GPT-Live from attached time with a
+Orchestrator charges across models including prewarm, separates `purpose: auditor`
+as `auditor_usd` with recorded `auditor_models` (excluded from `orchestrator_usd`,
+included once in the total), estimates GPT-Live from attached time with a
 floor of reported usage per leg, and adds a Twilio estimate. Assumptions:
 [US local inbound](https://www.twilio.com/en-us/voice/pricing/us) $0.0085 per
 minute plus $0.004 per SIP minute, [rounded up per leg](https://help.twilio.com/articles/223132307).
@@ -442,6 +444,10 @@ Code Mode inputs and results, values may appear in retained conversation history
 - Notes: 256 per User, up to 16,000 characters each. `history.calls()` lists
   up to ten retained voice sessions; `history.read` pages through transcript
   entries. The Notebook survives Compaction and Sandbox replacement.
+- `localTime(zone, epochMs?)` uses the host's IANA rules and defaults to now.
+  It returns `date` (YYYY-MM-DD), `time` (HH:mm:ss), `offsetMinutes` east of
+  UTC and the zone and instant. Convert each instant separately across offset
+  changes. Resolve a missing preference with a targeted Notebook search.
 - Web: up to 16 requests per live connection. Search, open a result, then use
   `web.current()` to read, find, or list links. The page cache ends on disconnect.
   Use `redirect: "manual"` and reject non-2xx replies. Workers rejects `"error"`
@@ -683,11 +689,15 @@ appends a neutral commentary telling the caller the Voice Agent is tidying its
 notes, and once its step is answered it snapshots the context and starts the
 Memory writer, a separate Responses request (same instructions, tools with
 `tool_choice: "none"`, pinned Memory, and context, ending in a
-`[write memory]` developer message; an over-long draft gets one
-`[condense memory]` request with only the draft). The writer runs off the
+`[write memory]` developer message). Target 8,000 characters. Above 12,000
+UTF-16 code units, retry with the draft and focus only, targeting 6,000 and
+then 4,000. Each prompt budgets half for open work. Record draft lengths,
+never draft contents or raw error bodies, in Compaction events. Empty,
+incomplete or still oversized output leaves the previous state intact.
+The writer runs off the
 Orchestrator's queue, so handoffs, harness events, and tools (`end_call` too)
 proceed meanwhile; call CAa3722805 waited 31.5 s to hang up behind a Memory
-written inline. When it finishes, the Memory version is stored and the cut
+written inline. One storage transaction saves the Memory version and the cut
 removes context only before the user message chosen from the snapshot (found by
 identity, so items added meanwhile stay), recording `orchestrator.compaction`
 or `orchestrator.compaction.failed`; a call still attached gets

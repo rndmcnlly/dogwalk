@@ -8,12 +8,15 @@ const client = await build({
   stdin: { resolveDir: process.cwd(), contents: `
     import {runWalker} from "./src/walker_runtime.ts";
     import {ASSISTANT_TYPES, ASSISTANT_PRELUDE} from "./src/assistant.ts";
+    import {localTime} from "./src/notebook.ts";
     export default {
       async fetch(req, env) {
         let calls = 0;
         const result = await runWalker(await req.text(), ASSISTANT_TYPES + "\\ndeclare function add(x: number): number;",
-          ASSISTANT_PRELUDE + "\\nfunction add(x) { return __call('add', x); }", async (op, [x]) => {
+          ASSISTANT_PRELUDE + "\\nfunction add(x) { return __call('add', x); }", async (op, args) => {
             calls++;
+            if (op === "clock.local") return localTime(args);
+            const [x] = args;
             if (op === "notes.search") return Array.from({length: 4}, () => ({
               id: crypto.randomUUID(), title: "t", revision: 1,
               created: new Date().toISOString(), updated: new Date().toISOString(),
@@ -45,6 +48,20 @@ async function run(body, expectedCalls = 0) {
   return result;
 }
 try {
+  const zone = "Europe/Berlin";
+  for (const [instant, date, time, offsetMinutes] of [
+    ["2026-03-29T00:59:59Z","2026-03-29","01:59:59",60],
+    ["2026-03-29T01:00:00Z","2026-03-29","03:00:00",120],
+    ["2026-10-25T00:30:00Z","2026-10-25","02:30:00",120],
+    ["2026-10-25T01:30:00Z","2026-10-25","02:30:00",60],
+    ["2026-12-31T23:00:00Z","2027-01-01","00:00:00",60],
+  ]) {
+    const epochMs = Date.parse(instant);
+    assert.deepEqual(await run(`return localTime("${zone}", ${epochMs})`, 1),
+      {ok:true,value:{zone,epochMs,date,time,offsetMinutes}});
+  }
+  assert.equal((await run('return localTime("Asia/Kathmandu")', 1)).value.offsetMinutes, 345);
+  assert.equal((await run('return localTime("Invalid/Place")', 1)).ok, false);
   assert.deepEqual(await run("return notebook.search().map(n => n.text.length)", 1),
     { ok: true, value: [16000,16000,16000,16000] });
   assert.deepEqual(await run(`

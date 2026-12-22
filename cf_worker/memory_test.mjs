@@ -1,0 +1,122 @@
+// Offline, real SQLite and Code Mode; synthetic writer replies and callbacks.
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+import { Miniflare } from "miniflare";
+import "./build_walker.mjs";
+
+const bundle = await build({
+  stdin: {resolveDir: import.meta.dirname, contents: `
+    import {VoiceSession, FRONTEND_INSTRUCTIONS, ORCHESTRATOR_INSTRUCTIONS} from "./src/voice_session";
+    export class User {
+      constructor(state,env) {this.storage=state.storage; this.env=env}
+      async fetch(req) {
+        const scenario=new URL(req.url).pathname;
+        const db=this.storage, events=[], requests=[], owners=[];
+        const v=Object.create(VoiceSession.prototype);
+        const saved=await db.get("orchestrator_memory");
+        const state={storage:db,waitUntil(){}};
+        Object.assign(v,{env:this.env,state,callSid:"one",liveSessionId:"one",liveAttached:true,
+          activeIdentity:async()=>true,record:async(...args)=>events.push(args),
+          timing(){},writeNextGreeting:async()=>{},contextTokens:80000,
+          memory:saved,transcript:[],orchestratorContext:await db.get("orchestrator_context")??[],
+          orchestratorEvent:async()=>{throw Error("Unexpected notification")}});
+        const run=source=>v.executeProgram(source,"one",()=>{});
+        if(scenario==="/instructions") return Response.json([FRONTEND_INSTRUCTIONS,ORCHESTRATOR_INSTRUCTIONS]);
+        if(scenario==="/recall") return Response.json([v.pinnedMemory(),await run(await req.text())]);
+        const preference="Use Europe/Paris for future appointment times.";
+        const note=await run('return notebook.create("Time zone", "'+preference+'")');
+        if(!note.ok) throw Error(JSON.stringify(note));
+        v.liveAttached=false;
+        v.memory={text:"x".repeat(11999),chars:11999};
+        v.orchestratorContext=[{role:"user",content:"sensitive transcript"}, {role:"user",content:preference}];
+        await db.put({orchestrator_memory:v.memory,orchestrator_context:v.orchestratorContext});
+        const gate=Promise.withResolvers(), retry=Promise.withResolvers();
+        if(scenario==="/rollback") state.storage={transaction:fn=>db.transaction(async tx=>{
+          await fn(tx); throw Error("sensitive storage failure");
+        })};
+        v.memoryRequest=async (body,sid)=>{
+          owners.push(sid);
+          const ask=body.input.find(item=>typeof item.content==="string" && /^\\[(write|condense) memory\\]/.test(item.content)).content;
+          requests.push([ask,JSON.stringify(body.input).includes("sensitive transcript")]);
+          if(scenario==="/empty") return "  ";
+          if(scenario==="/error") throw Error("sensitive provider error");
+          if(scenario==="/edge") return "x".repeat(12000);
+          if(requests.length===2 && scenario==="/race"){retry.resolve();await gate.promise}
+          if(requests.length<3 || scenario==="/overflow") return "𐐀".repeat(6001);
+          return preference;
+        };
+        await v.closeOutContext();
+        const writing=v.compaction;
+        if(scenario==="/race"){
+          await retry.promise;
+          for(const sid of ["two","three"]){
+            v.callSid=sid;
+            v.orchestratorContext.push({role:"user",content:sid});
+            await v.closeOutContext();
+          }
+          await db.put("call_marks",[{call_sid:"two",context_index:2},{call_sid:"three",context_index:3}]);
+          v.liveAttached=true;
+          gate.resolve();
+        }
+        await writing;
+        const durable=await db.get("orchestrator_memory");
+        return Response.json({chars:durable.chars,same:durable.text===v.memory.text,
+          context:v.orchestratorContext,stored:await db.get("orchestrator_context"),marks:await db.get("call_marks"),
+          versions:(await db.get("orchestrator_memory_versions"))?.length??0,
+          archives:(await db.get("orchestrator_archives"))?.length??0,events,requests,owners});
+      }
+    }
+    export default {fetch(req,env){return env.USER.getByName(new URL(req.url).hostname).fetch(req)}};
+  `}, bundle:true, format:"esm", write:false, loader:{".pcm":"binary",".md":"text"},
+});
+const options={modules:true,compatibilityDate:"2026-07-20"};
+const mf=new Miniflare({workers:[
+  {...options,name:"client",script:bundle.outputFiles[0].text,serviceBindings:{WALKER:"walker"},
+    durableObjects:{USER:{className:"User",useSQLite:true}}},
+  {...options,name:"walker",scriptPath:".wrangler/walker/worker.js"},
+]});
+async function run(path,body="") {
+  const res=await mf.dispatchFetch("https://"+path,{method:"POST",body});
+  const text=await res.text();
+  assert.equal(res.status,200,text);
+  return JSON.parse(text);
+}
+try {
+  for(const prompt of await run("a/instructions")){
+    assert.match(prompt,/lead with the takeaway.*Group by meaning.*Pause for the caller/);
+    assert.match(prompt,/benchmark.*exact deadline or pass threshold/);
+    assert.match(prompt,/requested precision and anything the caller must act on exactly/);
+  }
+  for(const scenario of ["overflow","empty","error","rollback"]){
+    const r=await run(scenario+"/"+scenario);
+    assert.equal(r.chars,11999);
+    assert(r.same && !r.versions && !r.archives);
+    assert.deepEqual(r.context,r.stored);
+    assert.equal(r.context.length,2);
+    assert.equal(r.events.at(-1)[1].memory_stored,false);
+    assert(!JSON.stringify(r.events).includes("sensitive"));
+    assert.equal(r.requests.length,["overflow","rollback"].includes(scenario)?3:1);
+  }
+  assert.equal((await run("edge/edge")).chars,12000);
+  const r=await run("a/race");
+  assert.deepEqual(r.owners,["one","one","one"]);
+  assert.deepEqual(r.requests.map(x=>x[1]),[true,false,false]);
+  assert.deepEqual(r.requests.map(x=>x[0].match(/Target (\d+)/)?.[1]),["8000","6000","4000"]);
+  assert(r.requests.every(([ask])=>ask.includes("standing preferences") && ask.includes("unresolved commitments")));
+  assert(r.same && r.versions===1 && r.archives===1);
+  assert.deepEqual(r.context,r.stored);
+  assert.deepEqual(r.context.map(x=>x.content),["two","three"]);
+  assert.deepEqual(r.marks.map(m=>m.context_index),[0,1]);
+  assert.deepEqual(r.events.at(-1)[2],{callSid:"one",liveSessionId:null});
+  const lookup=`const note=notebook.search("time zone")[0];
+    if (!note) return null;
+    const zone=note.text.split(" ")[1];
+    if (!zone) return null;
+    return [localTime(zone,${Date.parse("2026-01-01T00:00Z")}).offsetMinutes,
+      localTime(zone,${Date.parse("2026-07-01T00:00Z")}).offsetMinutes];`;
+  const [pinned,result]=await run("a/recall",lookup);
+  assert.match(pinned[0].content,/Europe\/Paris/);
+  assert.deepEqual(result,{ok:true,value:[60,120]});
+  assert.deepEqual(await run("other/recall",lookup),[[],{ok:true,value:null}]);
+  console.log("Offline Memory and recall passed.");
+} finally {await mf.dispose()}

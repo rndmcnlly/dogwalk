@@ -166,11 +166,15 @@ export async function currentCallCost(env: Env, callSid: string) {
       UNION ALL
       SELECT json_extract(detail, '$.live_session_id'), NULL, NULL, usd
       FROM spend WHERE call_sid = ?1 AND component = 'voice_frontend'
+    ), reasoning AS (
+      SELECT usd, json_extract(detail, '$.purpose') AS purpose, json_extract(detail, '$.model') AS model
+      FROM spend WHERE call_sid = ?1 AND component = 'orchestrator'
     )
     SELECT started_at, MIN(attached) AS attached, MAX(detached) AS detached,
            COALESCE(SUM(usd), 0) AS recorded_live,
-           (SELECT COALESCE(SUM(usd), 0) FROM spend WHERE call_sid = ?1
-             AND component = 'orchestrator') AS orchestrator,
+           (SELECT COALESCE(SUM(usd), 0) FROM reasoning WHERE purpose IS NOT 'auditor') AS orchestrator,
+           (SELECT COALESCE(SUM(usd), 0) FROM reasoning WHERE purpose = 'auditor') AS auditor,
+           (SELECT json_group_array(DISTINCT model) FROM reasoning WHERE purpose = 'auditor' AND model IS NOT NULL) AS auditor_models,
            (SELECT COALESCE(SUM(usd), 0) FROM spend WHERE call_sid = ?1
              AND component = 'sandbox_agents') AS agents
     FROM voice_calls LEFT JOIN sessions ON 1
@@ -178,6 +182,7 @@ export async function currentCallCost(env: Env, callSid: string) {
     GROUP BY started_at, session_id ORDER BY attached DESC
   `).bind(callSid).all<{
     started_at: number; attached: number | null; detached: number | null; recorded_live: number; orchestrator: number; agents: number;
+    auditor: number; auditor_models: string;
   }>();
   const call = rows.results[0];
   if (!call) throw new Error("Active call cost unavailable");
@@ -202,9 +207,10 @@ export async function currentCallCost(env: Env, callSid: string) {
   }
   const {model, priceModel} = orchestratorEndpoint(env);
   const priced = priceModel && Object.hasOwn(TOKEN_PRICES,priceModel);
-  const conversation = call.orchestrator + live + twilio;
+  const conversation = call.orchestrator + call.auditor + live + twilio;
   return {
     elapsed_seconds: elapsed, orchestrator_model: model, orchestrator_usd: priced ? round(call.orchestrator) : null,
+    auditor_usd: round(call.auditor), auditor_models: JSON.parse(call.auditor_models) as string[],
     voice_frontend_usd: round(live), twilio_usd: round(twilio),
     total_usd: priced ? round(conversation) : null,
     agent_inference_usd: round(call.agents),

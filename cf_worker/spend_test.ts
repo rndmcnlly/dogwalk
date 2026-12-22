@@ -66,7 +66,7 @@ try {
   activity.run(101, "voice.live.attached", "first");
   assert.deepEqual(await currentCallCost(env, "root"), {
     elapsed_seconds: 1, orchestrator_model:"gpt-6.2-sol", orchestrator_usd: 0, voice_frontend_usd: 0, twilio_usd: 0.0125, total_usd: 0.0125,
-    agent_inference_usd: 0, combined_usd: 0.0125,
+    agent_inference_usd: 0, combined_usd: 0.0125, auditor_usd: 0, auditor_models: [],
   });
   for (const purpose of ["prewarm", "greeting", "step", "memory"]) {
     spend.run("root", "orchestrator", 0.01, JSON.stringify({ model: "gpt-6.3-astra", purpose }));
@@ -82,7 +82,7 @@ try {
   Date.now = () => 161_000; // 61 seconds inbound, exactly one minute on SIP.
   assert.deepEqual(await currentCallCost(env, "root"), {
     elapsed_seconds: 61, orchestrator_model:"gpt-6.2-sol", orchestrator_usd: 0.05, voice_frontend_usd: 0.05, twilio_usd: 0.021, total_usd: 0.121,
-    agent_inference_usd: 2.5, combined_usd: 2.621,
+    agent_inference_usd: 2.5, combined_usd: 2.621, auditor_usd: 0, auditor_models: [],
   });
   Date.now = () => 162_000;
   assert.equal((await currentCallCost(env, "root")).twilio_usd, 0.025);
@@ -91,8 +91,16 @@ try {
   Date.now = () => 190_000; // 71 Live seconds, three SIP minutes, two inbound minutes.
   assert.deepEqual(await currentCallCost(env, "root"), {
     elapsed_seconds: 90, orchestrator_model:"gpt-6.2-sol", orchestrator_usd: 0.05, voice_frontend_usd: 0.0592, twilio_usd: 0.029, total_usd: 0.1382,
-    agent_inference_usd: 2.5, combined_usd: 2.6382,
+    agent_inference_usd: 2.5, combined_usd: 2.6382, auditor_usd: 0, auditor_models: [],
   });
+  for (const sid of ["root","root","other"])
+    spend.run(sid, "orchestrator", 0.02, '{"model":"listener","purpose":"auditor"}');
+  const split = await currentCallCost(env, "root");
+  assert.deepEqual(split.auditor_models, ["listener"]);
+  assert.equal(split.auditor_usd, 0.04);
+  assert.equal(split.orchestrator_usd, 0.05);
+  assert.equal(split.total_usd, 0.1782);
+  assert.equal(split.combined_usd, 2.6782);
   spend.run("root", "voice_frontend", liveCost(11), '{"live_session_id":"second"}');
   assert.equal((await currentCallCost(env, "root")).voice_frontend_usd, 0.06);
   env.ORCHESTRATOR_API_BASE = "https://example.org/v1";
