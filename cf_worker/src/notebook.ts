@@ -1,7 +1,7 @@
 // Private to one VoiceSession. KV lives alongside the User's Memory, so the
 // existing forget operation also erases Notes. Compaction never touches them.
 export const NOTE_TYPES = `
-/** Local calendar and clock at an instant (default now). IANA zone; offset minutes east of UTC. */
+/** Local calendar and clock at an instant (default now). IANA zone; offset minutes east of UTC, possibly fractional historically. */
 declare function localTime(zone: string, epochMs?: number): {zone:string; epochMs:number; date:string; time:string; offsetMinutes:number};
 interface Note { id: string; title: string; text: string; created: string; updated: string; revision: number }
 interface Excerpt { role: "caller" | "voice"; text: string; startMs: number; endMs: number; silenceBeforeSeconds?: number }

@@ -207,14 +207,16 @@ export async function currentCallCost(env: Env, callSid: string) {
   }
   const {model, priceModel} = orchestratorEndpoint(env);
   const priced = priceModel && Object.hasOwn(TOKEN_PRICES,priceModel);
+  // Auditor usage is metered by model name. Unpriced usage leaves no ledger row.
+  const auditorPriced = !env.AUDITOR_MODEL || Object.hasOwn(TOKEN_PRICES, env.AUDITOR_MODEL);
   const conversation = call.orchestrator + call.auditor + live + twilio;
   return {
     elapsed_seconds: elapsed, orchestrator_model: model, orchestrator_usd: priced ? round(call.orchestrator) : null,
-    auditor_usd: round(call.auditor), auditor_models: JSON.parse(call.auditor_models) as string[],
+    auditor_usd: auditorPriced ? round(call.auditor) : null, auditor_models: JSON.parse(call.auditor_models) as string[],
     voice_frontend_usd: round(live), twilio_usd: round(twilio),
-    total_usd: priced ? round(conversation) : null,
+    total_usd: priced && auditorPriced ? round(conversation) : null,
     agent_inference_usd: round(call.agents),
-    combined_usd: priced ? round(conversation + call.agents) : null,
+    combined_usd: priced && auditorPriced ? round(conversation + call.agents) : null,
   };
 }
 

@@ -451,8 +451,12 @@ Code Mode inputs and results, values may appear in retained conversation history
   entries. The Notebook survives Compaction and Sandbox replacement.
 - `localTime(zone, epochMs?)` uses the host's IANA rules and defaults to now.
   It returns `date` (YYYY-MM-DD), `time` (HH:mm:ss), `offsetMinutes` east of
-  UTC and the zone and instant. Convert each instant separately across offset
-  changes. Resolve a missing preference with a targeted Notebook search.
+  UTC (possibly fractional for historical local mean time) and the zone and
+  instant. Convert each instant separately across offset changes. To resolve a
+  wall time, start with its fields as UTC, subtract the zone offset in
+  milliseconds, then check the resulting local date and time. Try the offsets
+  on both sides of a transition. Ask if two instants match or the time was
+  skipped. Resolve a missing preference with a targeted Notebook search.
 - Web: up to 16 requests per live connection. Search, open a result, then use
   `web.current()` to read, find, or list links. The page cache ends on disconnect.
   Use `redirect: "manual"` and reject non-2xx replies. Workers rejects `"error"`

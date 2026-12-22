@@ -218,7 +218,8 @@ test("one cumulative call notice per milestone across recovery, with a final war
     env:{DB:{prepare:()=>({bind:sid=>({all:async()=>{
       assert.equal(sid,"root"); reads++;
       if(elapsed===3300) throw Error("accounting unavailable");
-      return {results:[{started_at:10000,attached:10000,detached:null,recorded_live:0,orchestrator:1,
+      return {results:[{started_at:10000,attached:10000,detached:null,recorded_live:0,
+        orchestrator:0.6,auditor:0.4,auditor_models:'["listener"]',
         agents:elapsed===900 ? 0 : elapsed===1800 ? 0.002 : 2.5573}]};
     }})})}}});
   await voice.scheduleAlarm();

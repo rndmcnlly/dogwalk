@@ -245,6 +245,11 @@ interface ContextArchive { key: string; ts: number; call_sid: string; reason: st
 const MAX_MEMORY_CHARS = 12_000;
 // Targets leave margin for a writer that estimates tokens better than characters.
 const MEMORY_TARGETS = [8_000, 6_000, 4_000];
+class MemoryFailure extends Error {
+  constructor(readonly code: "budget" | "empty" | "incomplete" | "context_changed" | `http_${number}`) {
+    super(code);
+  }
+}
 const MAX_MEMORY_VERSIONS = 20;
 const MAX_CONTEXT_ARCHIVES = 2;
 // SQLite-backed Durable Object values are safe below about 2 MB.
@@ -1018,6 +1023,7 @@ export class VoiceSession {
   // Orchestrator state. The context persists across calls ("quiet between calls":
   // events accumulate while no call is attached, and the model runs only during a call).
   private orchestratorContext: unknown[] = [];
+  private contextWrites?: Promise<void>;
   private media?: CallMedia;
   private endingLive?: string;
   private orchestratorQueue: string[] = [];
@@ -1503,9 +1509,12 @@ export class VoiceSession {
     this.sendLive(openingMessage);
     await this.record("voice.opening", { first_call: this.firstCall, words: opening.split(/\s+/).length });
     // Diagnostics: where this call's slice of the cross-call Orchestrator context begins.
-    const marks = await this.state.storage.get<CallMark[]>("call_marks") ?? [];
-    marks.push({ call_sid: this.callSid ?? "", context_index: this.orchestratorContext.length, voice_build: voiceBuild(this.env) });
-    await this.state.storage.put("call_marks", marks.slice(-20));
+    const openingSid = this.callSid;
+    await this.serializeContext(async () => {
+      const marks = await this.state.storage.get<CallMark[]>("call_marks") ?? [];
+      marks.push({ call_sid: openingSid ?? "", context_index: this.orchestratorContext.length, voice_build: voiceBuild(this.env) });
+      await this.state.storage.put("call_marks", marks.slice(-20));
+    });
     const events = [`[harness event] call_started: ${JSON.stringify({
       ...this.voiceContextSnapshot(),
       since_last_call: sinceLastCall,
@@ -4056,8 +4065,7 @@ export class VoiceSession {
       this.orchestrating = false;
       // A failed step drops a compaction it asked for; the Memory stays as it was.
       this.compactionRequested = null;
-      await this.trimOrchestratorContext();
-      await this.state.storage.put("orchestrator_context", this.orchestratorContext);
+      await this.saveOrchestratorContext();
       if (this.orchestratorWake && this.liveAttached) void this.runOrchestrator();
     }
   }
@@ -4314,8 +4322,13 @@ export class VoiceSession {
   // It runs to the end even after the call does, so the next call starts compacted.
   private async startCompaction(focus: string): Promise<void> {
     const callSid = this.callSid;
-    const marks = await this.state.storage.get<CallMark[]>("call_marks") ?? [];
-    if (this.compaction || this.callSid !== callSid || this.revoked || this.forgotten || this.forgetting) return;
+    const marks = await this.serializeContext(() => this.state.storage.get<CallMark[]>("call_marks")) ?? [];
+    const reason = this.revoked || this.forgotten || this.forgetting ? "access_withdrawn"
+      : this.callSid !== callSid ? "call_changed" : this.compaction ? "already_running" : null;
+    if (reason) {
+      await this.record("orchestrator.compaction.skipped", { reason }, { callSid, liveSessionId: null });
+      return;
+    }
     // No await from here on: the snapshot and the marks describe the same context.
     const snapshot = [...this.orchestratorContext];
     const anchor = compactionAnchor(snapshot, marks.find((mark) => mark.call_sid === callSid)?.context_index);
@@ -4333,25 +4346,33 @@ export class VoiceSession {
     // Diagnostics belong to the call that asked, even when a later call is attached by the end.
     const scope = { callSid, liveSessionId: null };
     let stored = false;
+    let stage = "provider";
     const drafts: number[] = [];
     try {
       const text = await this.writeMemory(snapshot, focus, callSid, drafts);
       const version: MemoryVersion = { ts: Date.now(), call_sid: callSid ?? "", chars: text.length, text };
       // Everything added since lies after the cut. A backstop cut past it leaves nothing to do.
-      const index = !cut ? -1 : "through" in cut ? this.orchestratorContext.indexOf(cut.through) + 1
-        : this.orchestratorContext.indexOf(cut.before);
       const atHangup = Boolean(cut && "through" in cut);
-      await this.cutContext(Math.max(index, 0), atHangup ? "hangup compaction" : "compaction", callSid, version);
+      stage = "storage";
+      const index = await this.serializeContext(async () => {
+        const start = !cut ? 0 : "through" in cut ? this.orchestratorContext.indexOf(cut.through) + 1
+          : Math.max(0, this.orchestratorContext.indexOf(cut.before));
+        await this.cutContext(start, atHangup ? "hangup compaction" : "compaction", callSid, version);
+        return start;
+      });
       stored = true;
+      stage = "reporting";
       await this.record("orchestrator.compaction", { ms: Date.now() - started, memory_chars: version.chars, removed_items: Math.max(index, 0),
         draft_chars: drafts, call_ended: !sameCall(), ...(atHangup ? { at_hangup: true } : {}) }, scope);
       // A focus means the caller asked what will be kept, so the outcome wakes the Orchestrator
       // to tell them; a voluntary compaction's outcome waits for the next woken step.
       if (sameCall()) await this.orchestratorEvent(`[harness event] context_compacted: ${JSON.stringify({ memory_chars: version.chars, removed_items: Math.max(index, 0) })}`, Boolean(focus.trim()));
-    } catch {
+    } catch (error) {
       // Provider and storage exceptions can echo private input.
-      const message = (drafts.at(-1) ?? 0) > MAX_MEMORY_CHARS ? "Memory exceeded the character budget" : "Memory update failed";
-      await this.record("orchestrator.compaction.failed", { ms: Date.now() - started, memory_stored: stored, draft_chars: drafts, message }, scope);
+      const cause = error instanceof MemoryFailure ? error.code
+        : error instanceof Error && error.name === "TimeoutError" ? "timeout" : stage;
+      const message = `Memory update failed: ${cause}`;
+      await this.record("orchestrator.compaction.failed", { ms: Date.now() - started, memory_stored: stored, draft_chars: drafts, cause, message }, scope);
       const note = stored ? "Your new Memory is pinned, but reporting the update failed."
         : "Your previous Memory stands; nothing was cut.";
       if (sameCall()) await this.orchestratorEvent(`[harness event] compaction_failed: ${JSON.stringify({ error: message, note })}`, Boolean(focus.trim()));
@@ -4364,9 +4385,9 @@ export class VoiceSession {
     const endpoint = orchestratorEndpoint(this.env);
     let text = "";
     for (const target of MEMORY_TARGETS) {
-      if (this.revoked || this.forgotten || this.forgetting) throw Error("Personal storage unavailable");
+      if (this.revoked || this.forgotten || this.forgetting) throw new MemoryFailure("context_changed");
       const task = text ? `[condense memory] The draft measured ${text.length} characters. Rewrite much more briefly.`
-        : "[write memory] Write your complete new Memory now. It replaces your previous Memory entirely.";
+        : "[write memory] Write your complete new Memory now. It replaces your previous Memory entirely. Carry over still-relevant items from the pinned Memory, even if this call never mentioned them.";
       const ask = `${task} Target ${target} characters including spaces. Budget by priority:
 ${target / 2} for unresolved commitments, decisions, next steps and progress.
 ${target / 4} for explicit standing preferences including scope and time zone, corrections and exceptions. Distinguish one-off requests; honor forget requests.
@@ -4378,10 +4399,10 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
         ...endpoint.reasoning, store: false,
       } : this.orchestratorRequestBody([...snapshot, { role: "developer", content: ask }], { tool_choice: "none" }), callSid)).trim();
       drafts.push(text.length);
-      if (!text) throw Error("Empty Memory");
+      if (!text) throw new MemoryFailure("empty");
       if (text.length <= MAX_MEMORY_CHARS) return text;
     }
-    throw Error("Memory exceeded the character budget");
+    throw new MemoryFailure("budget");
   }
 
   // callSid is the call that asked: a Memory can finish after the next call attaches.
@@ -4393,14 +4414,14 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
       body: JSON.stringify(request),
       signal: AbortSignal.timeout(MEMORY_WRITE_TIMEOUT_MS),
     });
-    if (!response.ok) throw new Error(`memory model ${response.status}`);
+    if (!response.ok) throw new MemoryFailure(`http_${response.status}`);
     const body = await response.json<{ status?: string; output?: Record<string, any>[]; usage?: unknown }>();
     await this.recordSpend("orchestrator", tokenCost(endpoint.priceModel, responseUsage(body.usage)), callSid,
       { purpose: "memory", model: endpoint.model });
     if ((body.status && body.status !== "completed") || body.output?.some(item =>
       item.type === "message" && (item.status && item.status !== "completed" ||
         item.content?.some((part: any) => part.type === "refusal" || typeof part.text !== "string"))))
-      throw Error("Incomplete Memory");
+      throw new MemoryFailure("incomplete");
     return outputText(body);
   }
 
@@ -4436,9 +4457,30 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
     await recordSpend(this.env, { component, usd, sandboxId: this.sandboxId, callSid, detail });
   }
 
+  // Serialize cut selection through publication with marks and end-of-step saves.
+  // Never wait here for the model. A rejected write must not poison the queue.
+  private serializeContext<T>(work: () => Promise<T>): Promise<T> {
+    const result = (this.contextWrites ?? Promise.resolve()).then(work);
+    this.contextWrites = result.then(() => {}, () => {});
+    return result;
+  }
+
+  private async saveOrchestratorContext(): Promise<void> {
+    await this.trimOrchestratorContext();
+    await this.serializeContext(() => this.state.storage.put("orchestrator_context", this.orchestratorContext));
+  }
+
   // The backstop: an Orchestrator that never compacts must not grow past its window.
   private async trimOrchestratorContext(): Promise<void> {
     if (this.contextTokens <= CONTEXT_BACKSTOP_TOKENS) return;
+    const context = this.orchestratorContext;
+    await this.serializeContext(async () => {
+      // Token estimates for an array already cut by Compaction are stale.
+      if (context === this.orchestratorContext) await this.trimCurrentContext();
+    });
+  }
+
+  private async trimCurrentContext(): Promise<void> {
     const sizes = this.orchestratorContext.map((item) => JSON.stringify(item).length);
     const total = sizes.reduce((sum, size) => sum + size, 0);
     // Estimate proportionally: the share of context JSON kept is the share of tokens kept.
@@ -4484,7 +4526,7 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
     // then publish to the live object. A failed write must leave both intact.
     await this.state.storage.transaction(async tx => {
       if (this.revoked || this.forgotten || this.forgetting || this.orchestratorContext !== context)
-        throw Error("Context unavailable");
+        throw new MemoryFailure("context_changed");
       if (version) {
         const versions = await tx.get<MemoryVersion[]>("orchestrator_memory_versions") ?? [];
         await tx.put({ orchestrator_memory: version, orchestrator_memory_versions: [...versions, version].slice(-MAX_MEMORY_VERSIONS) });
@@ -4502,6 +4544,7 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
       });
       if (all.length > MAX_CONTEXT_ARCHIVES) await tx.delete(all.slice(0, -MAX_CONTEXT_ARCHIVES).map(item => item.key));
     });
+    if (this.orchestratorContext !== context) throw new MemoryFailure("context_changed");
     if (version) this.memory = version;
     if (!start) return;
     this.replayBoundary = undefined;
@@ -4585,8 +4628,8 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
         }
         return this.web.invoke(op, args, this.env.TAVILY_API_KEY ?? "", controller.signal);
       }
-      accessedPrivateData = true;
       if (op === "clock.local") return localTime(args);
+      accessedPrivateData = true;
       if (op.startsWith("sessionStorage.") || op.startsWith("localStorage.")) {
         if (!callSid) throw Error("Storage requires a live call");
         readPersonalText = true;

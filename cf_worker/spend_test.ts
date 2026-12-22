@@ -68,6 +68,14 @@ try {
     elapsed_seconds: 1, orchestrator_model:"gpt-6.2-sol", orchestrator_usd: 0, voice_frontend_usd: 0, twilio_usd: 0.0125, total_usd: 0.0125,
     agent_inference_usd: 0, combined_usd: 0.0125, auditor_usd: 0, auditor_models: [],
   });
+  env.AUDITOR_MODEL = "unpriced";
+  const unknown = await currentCallCost(env, "root");
+  assert.equal(unknown.auditor_usd, null);
+  assert.equal(unknown.total_usd, null);
+  assert.equal(unknown.combined_usd, null);
+  assert.equal(unknown.orchestrator_usd, 0);
+  assert.equal(unknown.agent_inference_usd, 0);
+  env.AUDITOR_MODEL = "gpt-6-luna";
   for (const purpose of ["prewarm", "greeting", "step", "memory"]) {
     spend.run("root", "orchestrator", 0.01, JSON.stringify({ model: "gpt-6.3-astra", purpose }));
   }

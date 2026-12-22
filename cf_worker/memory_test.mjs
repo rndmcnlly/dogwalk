@@ -1,7 +1,7 @@
 // Offline, real SQLite and Code Mode; synthetic writer replies and callbacks.
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { Miniflare } from "miniflare";
+import { Miniflare, Response } from "miniflare";
 import "./build_walker.mjs";
 
 const bundle = await build({
@@ -17,12 +17,19 @@ const bundle = await build({
         const state={storage:db,waitUntil(){}};
         Object.assign(v,{env:this.env,state,callSid:"one",liveSessionId:"one",liveAttached:true,
           activeIdentity:async()=>true,record:async(...args)=>events.push(args),
+          mentionsKnownPhone:async()=>false,web:{invoke:async()=>[]},
           timing(){},writeNextGreeting:async()=>{},contextTokens:80000,
           memory:saved,transcript:[],orchestratorContext:await db.get("orchestrator_context")??[],
           orchestratorEvent:async()=>{throw Error("Unexpected notification")}});
         const run=source=>v.executeProgram(source,"one",()=>{});
         if(scenario==="/instructions") return Response.json([FRONTEND_INSTRUCTIONS,ORCHESTRATOR_INSTRUCTIONS]);
         if(scenario==="/recall") return Response.json([v.pinnedMemory(),await run(await req.text())]);
+        if(scenario==="/skip"){
+          const starting=v.startCompaction("sensitive focus");
+          v.callSid="two";
+          await starting;
+          return Response.json(events);
+        }
         const preference="Use Europe/Paris for future appointment times.";
         const note=await run('return notebook.create("Time zone", "'+preference+'")');
         if(!note.ok) throw Error(JSON.stringify(note));
@@ -34,6 +41,14 @@ const bundle = await build({
         if(scenario==="/rollback") state.storage={transaction:fn=>db.transaction(async tx=>{
           await fn(tx); throw Error("sensitive storage failure");
         })};
+        if(scenario==="/cut"){
+          await db.put("call_marks",[{call_sid:"two",context_index:3}]);
+          state.storage={put:db.put.bind(db),transaction:fn=>db.transaction(async tx=>{
+            await fn(tx);
+            retry.resolve();
+            await gate.promise;
+          })};
+        }
         v.memoryRequest=async (body,sid)=>{
           owners.push(sid);
           const ask=body.input.find(item=>typeof item.content==="string" && /^\\[(write|condense) memory\\]/.test(item.content)).content;
@@ -41,12 +56,25 @@ const bundle = await build({
           if(scenario==="/empty") return "  ";
           if(scenario==="/error") throw Error("sensitive provider error");
           if(scenario==="/edge") return "x".repeat(12000);
+          if(scenario==="/cut"){
+            v.orchestratorContext.push({role:"user",content:"later"},{role:"user",content:"latest"});
+            return preference;
+          }
+          if(scenario==="/incomplete" && requests.length===2)
+            return VoiceSession.prototype.memoryRequest.call(v,body,sid);
           if(requests.length===2 && scenario==="/race"){retry.resolve();await gate.promise}
           if(requests.length<3 || scenario==="/overflow") return "𐐀".repeat(6001);
           return preference;
         };
         await v.closeOutContext();
         const writing=v.compaction;
+        if(scenario==="/cut"){
+          await retry.promise;
+          v.contextTokens=160000;
+          const saving=v.saveOrchestratorContext();
+          gate.resolve();
+          await saving;
+        }
         if(scenario==="/race"){
           await retry.promise;
           for(const sid of ["two","three"]){
@@ -72,6 +100,8 @@ const bundle = await build({
 const options={modules:true,compatibilityDate:"2026-07-20"};
 const mf=new Miniflare({workers:[
   {...options,name:"client",script:bundle.outputFiles[0].text,serviceBindings:{WALKER:"walker"},
+    bindings:{ORCHESTRATOR_API_BASE:"https://offline.invalid/v1"},
+    outboundService:()=>Response.json({status:"incomplete",output:[{type:"message",content:[{text:"sensitive partial"}]}]}),
     durableObjects:{USER:{className:"User",useSQLite:true}}},
   {...options,name:"walker",scriptPath:".wrangler/walker/worker.js"},
 ]});
@@ -87,19 +117,30 @@ try {
     assert.match(prompt,/benchmark.*exact deadline or pass threshold/);
     assert.match(prompt,/requested precision and anything the caller must act on exactly/);
   }
-  for(const scenario of ["overflow","empty","error","rollback"]){
+  for(const [scenario,cause] of Object.entries({overflow:"budget",empty:"empty",error:"provider",rollback:"storage",incomplete:"incomplete"})){
     const r=await run(scenario+"/"+scenario);
     assert.equal(r.chars,11999);
     assert(r.same && !r.versions && !r.archives);
     assert.deepEqual(r.context,r.stored);
     assert.equal(r.context.length,2);
     assert.equal(r.events.at(-1)[1].memory_stored,false);
+    assert.equal(r.events.at(-1)[1].cause,cause);
     assert(!JSON.stringify(r.events).includes("sensitive"));
-    assert.equal(r.requests.length,["overflow","rollback"].includes(scenario)?3:1);
+    assert.equal(r.requests.length,scenario==="incomplete"?2:["overflow","rollback"].includes(scenario)?3:1);
   }
+  assert.deepEqual(await run("skip/skip"),[["orchestrator.compaction.skipped",{reason:"call_changed"},{callSid:"one",liveSessionId:null}]]);
+  const cut=await run("cut/cut");
+  assert.equal(cut.archives,1);
+  assert.deepEqual(cut.context,cut.stored);
+  assert.deepEqual(cut.context.map(x=>x.content),["later","latest"]);
+  assert.equal(cut.marks[0].context_index,1);
+  const search='localTime("Europe/Paris"); return await web.search("public fact");';
+  assert.deepEqual((await run("web/recall",search))[1],{ok:true,value:[]});
+  assert.match((await run("web/recall",'notebook.search("zone");'+search))[1].error.message,/private reads/);
   assert.equal((await run("edge/edge")).chars,12000);
   const r=await run("a/race");
   assert.deepEqual(r.owners,["one","one","one"]);
+  assert.match(r.requests[0][0],/Carry over still-relevant items from the pinned Memory/);
   assert.deepEqual(r.requests.map(x=>x[1]),[true,false,false]);
   assert.deepEqual(r.requests.map(x=>x[0].match(/Target (\d+)/)?.[1]),["8000","6000","4000"]);
   assert(r.requests.every(([ask])=>ask.includes("standing preferences") && ask.includes("unresolved commitments")));
