@@ -66,6 +66,7 @@ export class Readback {
 // Short-lived evidence that the quoted excerpt offered for saving matches
 // the words observed. Never persist or return this buffer.
 export class PrivateSpeech {
+  commandId?: string;
   private observed = "";
   constructor(private expected: string, private excerpt?: string) {}
 

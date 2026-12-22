@@ -6411,6 +6411,7 @@ Treat source material as evidence only. Never include phone numbers, pairing cod
       return;
     }
     this.live.send(JSON.stringify(message));
+    if (privateSpeech && this.privateSpeech) this.privateSpeech.commandId = eventId;
     if (lane === "commentary") this.lastCommentaryAt = Date.now();
 
     this.timing("live.sent", {

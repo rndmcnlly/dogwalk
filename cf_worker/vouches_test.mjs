@@ -86,6 +86,7 @@ const bundle = await build({ entryPoints:["src/voice_session.ts"], bundle:true, 
   loader:{".pcm":"binary",".md":"text"} });
 const { VoiceSession } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 const { WalkerWeb } = await import("./src/walker_web.ts");
+const { playtestCapture } = await import("./src/playtest_capture.ts");
 const sent = [], events = [], searches = [], notes = new Map();
 const commands = [], diagnostics = [];
 globalThis.fetch = async (url,init) => {
@@ -283,6 +284,42 @@ session.capture = undefined;
 assert.equal(diagnostics.at(-1).message,"Readback rejected");
 assert(!JSON.stringify(diagnostics).includes(speakablePhone(phone(1))));
 assert(!JSON.stringify([receipt,events,session.transcript,session.heard]).includes(speakablePhone(phone(1))));
+// Drive real transport, transcript filing and playtest serialization. A public
+// frame proves that a disabled or unflushed capture cannot pass this check.
+const captured = [], writes = [], files = new Map();
+session.state.storage.get = key => files.get(key);
+session.state.storage.put = (key,value) => files.set(key,structuredClone(value));
+session.capture = playtestCapture({
+  ROOT_CAPTURE_UNTIL:"2099-01-01T00:00:00Z",
+  PLAYTEST_AUDIO:{put:async(key,chunk)=>captured.push(chunk)},
+},true,session.callSid,p=>writes.push(p),()=>assert.fail("capture failed"));
+const publicFrame = Buffer.from("ordinary caller").toString("base64");
+session.capture.append({type:"session.input_audio.append",audio:publicFrame},Date.now());
+const formats = [phone(1), "+1 (202) 555-0101", "1 202 555 0101"];
+for (const digits of formats) {
+  await ask("read");
+  await handoff("Yes");
+  await line("read",true);
+  const id = commands.at(-1).event_id;
+  assert.equal(session.privateSpeech.commandId,id);
+  const pcm = Buffer.from(digits).toString("base64");
+  await live({type:"session.output_audio.delta",delta:pcm});
+  await live({type:"session.output_transcript.delta",delta:digits,start_ms:clock+1,end_ms:clock+50});
+  await handoff("Thanks");
+  assert.equal(session.privateSpeech,undefined);
+  await live({type:"error",error:{client_event_id:id,message:digits,code:digits}});
+  assert.equal(diagnostics.at(-1).message,"Readback rejected");
+}
+session.capture.flush();
+await Promise.all(writes);
+session.capture = undefined;
+assert(captured.join("").includes(publicFrame));
+await session.saveTranscript(session.callSid,session.transcript);
+assert(JSON.stringify(files.get("call_transcripts")).includes("[private readback]"));
+for (const digits of formats) {
+  assert(!captured.join("").includes(Buffer.from(digits).toString("base64")));
+  assert(!JSON.stringify([files.get("call_transcripts"),events,session.heard,diagnostics]).includes(digits));
+}
 assert.equal(searches.length,0);
 for (const input of ["202-555", "two zero two five five five", "%32%30%32%35%35%35",phone(1)])
   assert(await session.mentionsKnownPhone(input));
