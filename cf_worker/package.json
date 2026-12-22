@@ -7,7 +7,7 @@
     "dev": "wrangler dev -c wrangler.toml -c wrangler.walker.toml",
     "deploy": "wrangler deploy -c wrangler.walker.toml && npm run deploy:voice --",
     "deploy:voice": "node deploy_voice.mjs",
-    "test:assistant": "node walker_runtime_test.mjs && node personal_test.mjs && node --experimental-strip-types scratch_test.ts && node turn_history_test.mjs && node memory_test.mjs && node --experimental-strip-types walker_web_test.ts && node --test walker_watches_test.mjs auditor_test.mjs sandbox_control_test.mjs",
+    "test:assistant": "node walker_runtime_test.mjs && node personal_test.mjs && node --experimental-strip-types scratch_test.ts && node turn_history_test.mjs && node memory_test.mjs && node --experimental-strip-types walker_web_test.ts && node --test walker_watches_test.mjs auditor_test.mjs sandbox_control_test.mjs voice_agent_skills_test.mjs",
     "tail": "wrangler tail",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "test:walker-runtime": "node walker_runtime_test.mjs",

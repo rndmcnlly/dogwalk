@@ -28,7 +28,8 @@ export function voiceDeployArgs(stamp) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const stamp = sourceStamp();
   console.log(`Voice Worker source: ${stamp}`);
-  const result = spawnSync("wrangler", [...voiceDeployArgs(stamp), ...process.argv.slice(2)],
+  const wrangler = resolve(import.meta.dirname, "node_modules/wrangler/bin/wrangler.js");
+  const result = spawnSync(process.execPath, [wrangler, ...voiceDeployArgs(stamp), ...process.argv.slice(2)],
     { cwd: import.meta.dirname, stdio: "inherit" });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

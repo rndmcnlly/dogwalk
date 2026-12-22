@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { sourceStamp, voiceDeployArgs } from "./deploy_voice.mjs";
 import { build } from "esbuild";
 import catalog from "./src/orchestrator_models.json" with { type: "json" };
@@ -66,7 +68,7 @@ test("exact speech survives ordinary paraphrase guidance", () => {
 });
 
 test("deploy stamp pins clean source only, including in a detached checkout", async t => {
-  const root = mkdtempSync(`${import.meta.dirname}/stamp-test-`);
+  const root = mkdtempSync(join(tmpdir(), "dogwalk-stamp-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   async function inspect(stamp) {
