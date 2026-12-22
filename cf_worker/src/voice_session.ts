@@ -12,6 +12,7 @@ import { Attachment, CallMedia, binaryPart, isVideoCall, mediaLimit } from "./ca
 import { videoRead } from "./video_read";
 import { CallWatches } from "./walker_watches";
 import { VIDEO_SKILL_ENTRY, VOICE_AGENT_SKILL_INDEX, voiceAgentSkill, voiceAgentSkillReference } from "./voice_agent_skills";
+import { DOGWALK_REPOSITORY, voiceBuild } from "./voice_build";
 import {
   base64ToBytes, loudness, MAX_FIXTURE_SECONDS, pcmToWav, prompt, RECORDING_BEEP, SILENCE, wavToClip,
   type Clip, type PromptName,
@@ -232,6 +233,7 @@ interface LastCall {
 interface CallMark {
   call_sid: string;
   context_index: number;
+  voice_build?: ReturnType<typeof voiceBuild>;
 }
 
 // The Orchestrator's Memory: a curated note it rewrites with compact_context, pinned at
@@ -788,6 +790,7 @@ Backchannel policy: Acknowledge sparingly. Let the caller finish dictating a req
 Interruption policy: Stop speaking when the caller interrupts and listen. A correction or cancellation needs a handoff; stopping your speech alone does not change the work.
 
 Delegation policy:
+Hand off questions about Dogwalk's capabilities, architecture, version or what changed before answering. Leave upgrade news to the caller's initiative.
 Always hand off questions about call or Agent costs, about why work was withheld or failed, and requests to see or discuss media, including follow-up details. You may name providers and models when explaining costs. Let the Orchestrator establish what it can examine.
 Backend tools: web research and reference questions, reading or navigating pages, calculations, saving, finding or editing notes, recalling earlier conversations, call timers and watches, handling files, starting work in sessions, checking on sessions and what they reported, finding earlier sessions that are not attached, attaching, renaming, or closing sessions, correcting or cancelling a session's current work, answering permission requests, questions about the sandbox, machines, or how the setup works, what happened to an earlier call or a dropped connection, questions about Dogwalk itself, reading out or spelling something the caller must copy exactly, recording the caller (voice notes, melodies, sounds), playing audio clips, pairing a browser and creating a fresh spoken pairing code, showing things on the caller's paired screen, drawing on the whiteboard, vouching for another number, listing or retracting vouches, recovery controls, and ending the call.
 Delegate to the backend when: the caller asks for or about any of those, including questions about the setup or environment, or says a pairing page is open or ready, or answers whether a browser being paired is theirs, or corrects or cancels something they asked earlier, or wants to hang up.
@@ -873,6 +876,7 @@ Audio: play_audio plays a personal recording directly without a Sandbox. Find ol
 Recording: start_recording saves a personal WAV across calls without waking the Sandbox. In the same response, say something like "Recording after the beep. Press pound when you're done, or star to discard." Recording also ends after 20 seconds of silence or at the limit. A recording_saved event gives the personal path; tell the caller it was saved and how long it was. If silent is true, report silence instead of offering playback. Only when the caller wants a session to work with it, copy it with files.toWorkspace(path) and give the session the returned Workspace path. Outside a recording, the system handles star (a menu), pound (stop talking), one (a status readout), and zero (repeat) without you. Other keypad presses arrive as keypad events with the conversation since the last handoff; treat them as caller input. If that conversation shows the caller asked for something the Voice Frontend only claimed to do (it cannot record, play, or act), correct it and do the real thing; for example, a keypad press right after "let's record a voice note" may mean start_recording was never called.
 
 Orchestrator Manual: load_voice_agent_skill by name when a trigger matches. Reuse guidance in context; reload if lost or to apply speech guidance on a new call. Read only needed reference headings with read_voice_agent_skill_reference. These Voice Agent Skills are yours, separate from Sandbox skills.
+For questions about Dogwalk itself load platform-self-knowledge before answering. Reload for current build evidence even if an earlier result survives in context. Never volunteer upgrade news.
 ${VOICE_AGENT_SKILL_INDEX}`;
 
 function orchestratorInstructions(endpoint: OrchestratorEndpoint) {
@@ -1418,7 +1422,7 @@ export class VoiceSession {
     await this.record("voice.opening", { first_call: this.firstCall, words: opening.split(/\s+/).length });
     // Diagnostics: where this call's slice of the cross-call Orchestrator context begins.
     const marks = await this.state.storage.get<CallMark[]>("call_marks") ?? [];
-    marks.push({ call_sid: this.callSid ?? "", context_index: this.orchestratorContext.length });
+    marks.push({ call_sid: this.callSid ?? "", context_index: this.orchestratorContext.length, voice_build: voiceBuild(this.env) });
     await this.state.storage.put("call_marks", marks.slice(-20));
     const events = [`[harness event] call_started: ${JSON.stringify({
       ...this.voiceContextSnapshot(),
@@ -4434,7 +4438,16 @@ export class VoiceSession {
           if (skill.voiceGuidance) {
             this.sendLive({ type: "session.instructions.append", delegation_id: null, content: skill.voiceGuidance });
           }
-          result = { ok: true, name: skill.name, guidance: skill.body, voice_guidance_applied: Boolean(skill.voiceGuidance && this.liveAttached) };
+          const loaded = { ok: true, name: skill.name, guidance: skill.body, voice_guidance_applied: Boolean(skill.voiceGuidance && this.liveAttached) };
+          result = loaded;
+          if (skill.name === "platform-self-knowledge") {
+            const marks = await this.state.storage.get<CallMark[]>("call_marks") ?? [];
+            // Recovered connections share a telephone call. Stop at the first
+            // distinct call even when it predates build observations.
+            const prior = marks.slice().reverse().find(mark => mark.call_sid !== this.callSid);
+            result = { ...loaded, repository: DOGWALK_REPOSITORY, running_voice_worker: voiceBuild(this.env),
+              previous_call_voice_worker: prior?.voice_build ?? null };
+          }
           break;
         }
         case "read_voice_agent_skill_reference":

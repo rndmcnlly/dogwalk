@@ -112,10 +112,13 @@ def deploy() -> None:
     # Install the private Code Mode service before publishing its caller.
     subprocess.run(["npx", "wrangler", "deploy", "-c", "wrangler.walker.toml"],
                    cwd=ROOT / "cf_worker", env=env, check=True)
-    out = subprocess.run(["npx", "wrangler", "deploy"], cwd=ROOT / "cf_worker", env=env, capture_output=True, text=True)
+    out = subprocess.run(["npm", "run", "deploy:voice"], cwd=ROOT / "cf_worker", env=env, capture_output=True, text=True)
     version = [line for line in out.stdout.splitlines() if "Current Version ID" in line]
     if out.returncode or not version:
         sys.exit(f"deploy failed:\n{out.stdout[-1500:]}\n{out.stderr[-1500:]}")
+    for line in out.stdout.splitlines():
+        if line.startswith("Voice Worker source:"):
+            print(line)
     print(version[0].strip())
 
 

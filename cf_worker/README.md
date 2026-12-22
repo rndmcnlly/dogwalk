@@ -282,6 +282,20 @@ reloads; stopping it mid-call would leave the caller without sessions while the
 object, still on old code, reconnects. `--no-deploy` performs
 only the refresh.
 
+Both `deploy.py` and `npm run deploy` use `deploy_voice.mjs` to stamp the
+voice bundle immediately before Wrangler runs. Keep the checkout still during
+the build. The stamp describes Git HEAD and tracked plus nonignored untracked
+changes across the repository. It does not attest dependencies, ignored assets,
+runtime configuration, the private Worker or the Sandbox image. Plain Wrangler
+builds have unknown source. Check locally with
+`WRANGLER_SEND_METRICS=false npm run deploy:voice -- --dry-run`.
+
+Loading `platform-self-knowledge` reads this voice instance's stamp and Worker
+version metadata, plus the last connection of the preceding distinct call
+among the User's twenty retained connection marks. Missing marks or older
+unstamped records cannot establish a comparison. Upload time and Git history
+do not establish rollout timing. No check contacts GitHub at call start.
+
 Refresh and patch operations skip active work. A skipped Sandbox may continue
 using the previous Worker until the turn ends and a later refresh runs.
 
