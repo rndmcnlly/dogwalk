@@ -16,6 +16,7 @@ import re
 import secrets
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,7 @@ from smoke_test import (
     DaytonaMock,
     LOCAL_ADMIN_PASSWORD,
     LOCAL_TOKEN,
+    OTHER_PHONE,
     TEST_PHONE,
     ThreadingHTTPServer,
     prepare_local_fixture,
@@ -784,7 +786,8 @@ ORCHESTRATOR_SCRIPT = [
         const [previous] = history.calls()
         return [notebook.search("question")[0]?.revision, history.search("tiny verified").length,
                 previous && history.read(previous.ended).some(e => e.role === "caller"),
-                sessionStorage.keys(), localStorage.get("laps"), sessionStorage.set("split", 42)]
+                sessionStorage.keys(), localStorage.get("laps"),
+                sessionStorage.set("split", {label: "café", values: [42.5, false, null, 0]})]
     """)]),
     ('"key":"6"', lambda ctx: [call("record-note", "start_recording", max_seconds=10)]),
     ("[harness event] recording_saved:", lambda ctx: [
@@ -855,7 +858,7 @@ ORCHESTRATOR_SCRIPT = [
     ("[handoff del-pair-disconnect]", lambda ctx: [call("dc-say", "say", text=f"Pairing code {tool_result(ctx, 'dc-pair')['code']}", delegation_id="del-pair-disconnect")]),
     # The reconnected call cannot accept the claim the disconnect expired.
     ("[handoff del-pair-late]", lambda ctx: [
-        call("recovered-split", "execute", source='return sessionStorage.get("split")'),
+        call("recovered-split", "execute", source='return [sessionStorage.get("split"), localStorage.get("laps")]'),
         call("dl-accept", "accept_browser"),
     ]),
 
@@ -865,6 +868,14 @@ ORCHESTRATOR_SCRIPT = [
         call("sk-read", "read_voice_agent_skill_reference", skill="platform-self-knowledge", file="DOMAIN.md", section="Orchestrator"),
         call("sk-bad", "read_voice_agent_skill_reference", skill="platform-self-knowledge", file="DOMAIN.md", section="Orchestrator Internals"),
     ]),
+    ("[handoff guest-storage]", lambda ctx: [call("guest-storage", "execute", source="""
+        return [sessionStorage.keys(), localStorage.keys(), localStorage.get("laps") === undefined,
+                localStorage.set("laps", {owner: "guest"}), localStorage.get("laps")]
+    """)]),
+    ("[handoff owner-storage]", lambda ctx: [call("owner-storage", "execute", source="""
+        return [sessionStorage.keys(), sessionStorage.get("split") === undefined,
+                localStorage.keys(), localStorage.get("laps")]
+    """)]),
 ]
 BOUND_PHONE = "+15555550102"
 TEST_NUMBERS = [TEST_PHONE, BOUND_PHONE]
@@ -2550,7 +2561,9 @@ async def run_protocol(identity: str) -> None:
         await mocks.send_live(transcript("input", "Yes, pair that browser.", 2000, 2800))
         await mocks.send_live(delegation("del-pair-late", 2850))
         await wait_for(outputs_back("dl-accept"), 15)
-        assert OrchestratorMock.tool_output("recovered-split") == {"ok": True, "value": 42}
+        assert OrchestratorMock.tool_output("recovered-split") == {"ok": True, "value": [
+            {"label": "café", "values": [42.5, False, None, 0]}, recall["value"][4],
+        ]}
         late = OrchestratorMock.tool_output("dl-accept")
         assert late["ok"] is False and "no browser is waiting to pair" in late["error"], late
         assert (await asyncio.to_thread(pair_http, "GET", "/pair/claim/status", None, pending_ticket))[1] == {"state": "expired"}, "a reconnected call cannot approve the old claim"
@@ -3156,6 +3169,53 @@ async def run_turn_control(mocks: SocketMocks, sid: str, beats) -> None:
     assert harness_count('turn_failed: {"alias":"Juniper"') == failed_before
 
 
+def scratch_slots() -> set[str]:
+    """Read only key names in Wrangler's temporary VoiceSession databases. A new
+    CallSid alone would mask a missed deletion, even if the old data remained."""
+    slots = set()
+    for path in Path(PERSIST[-1]).rglob("*VoiceSession/*.sqlite"):
+        with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
+            # A VoiceSession that never wrote a value has no KV table.
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = '_cf_KV'").fetchone():
+                continue
+            slots.update(key for key, in db.execute("SELECT key FROM _cf_KV WHERE key LIKE 'scratch:%'"))
+    return slots
+
+
+async def complete_call(phone: str, sid: str) -> None:
+    status, _ = await asyncio.to_thread(post, DEFAULT_LOCAL, "/voice/status", {
+        "From": phone, "CallSid": sid, "CallStatus": "completed", "CallDuration": "30",
+    }, LOCAL_TOKEN)
+    assert status == 204, status
+
+
+async def storage_isolation() -> None:
+    """After compaction, hangup and a Worker restart, exercise both Users through Code Mode."""
+    await asyncio.to_thread(d1, f"""
+        INSERT INTO users(identity_hash, registered_at, home_phone, home_used_at)
+        VALUES (lower(hex(randomblob(32))), unixepoch(), '{OTHER_PHONE}', unixepoch());
+        INSERT INTO vouches(sponsor_id, recipient_id)
+        SELECT user_id, id FROM access_root CROSS JOIN users WHERE home_phone = '{OTHER_PHONE}';
+    """)
+    laps = [OrchestratorMock.tool_output("native")["value"][-1], 12]
+    for phone, marker, expected in [
+        (OTHER_PHONE, "guest-storage", [[], [], True, True, {"owner": "guest"}]),
+        (TEST_PHONE, "owner-storage", [[], True, ["laps"], laps]),
+    ]:
+        sid = "CA_STORAGE_" + marker.split("-")[0]
+        status, body = await asyncio.to_thread(post, DEFAULT_LOCAL, "/voice", {"From": phone, "CallSid": sid}, LOCAL_TOKEN)
+        assert status == 200 and "<Sip" in body, body
+        async with SocketMocks().serving() as mocks:
+            assert await asyncio.to_thread(post_webhook, *signed_webhook(sid, marker)) == 204
+            await next_matching(mocks.live_messages, of_type("session.commentary.append"))
+            await mocks.send_live(transcript("input", "Check my saved laps.", 1000, 1800))
+            await mocks.send_live(delegation(marker, 1900))
+            await wait_for(outputs_back(marker), 15)
+            result = OrchestratorMock.tool_output(marker)
+            assert result == {"ok": True, "value": expected}, result
+            await complete_call(phone, sid)
+
+
 async def run_unobserved_end(restart) -> None:
     """The Durable Object resets mid-call: the saved transcript survives and is filed at call end."""
     mocks = SocketMocks()
@@ -3187,10 +3247,7 @@ async def run_unobserved_end(restart) -> None:
     state = (await asyncio.to_thread(conversations))[0]
     assert state["current_transcript"]["call_sid"] == "CA_VOICE_TEST3", state["current_transcript"]
     assert not any(item["call_sid"] == "CA_VOICE_TEST3" for item in state["call_transcripts"]), "cleanup ran"
-    status, _ = await asyncio.to_thread(post, DEFAULT_LOCAL, "/voice/status", {
-        "From": TEST_PHONE, "CallSid": "CA_VOICE_TEST3", "CallStatus": "completed", "CallDuration": "30",
-    }, LOCAL_TOKEN)
-    assert status == 204, status
+    await complete_call(TEST_PHONE, "CA_VOICE_TEST3")
     state = (await asyncio.to_thread(conversations))[0]
     assert state["current_transcript"] is None
     filed = state["call_transcripts"][-1]
@@ -3291,7 +3348,11 @@ def main() -> int:
 
     try:
         asyncio.run(run_protocol(identity))
+        assert scratch_slots() == {"scratch:session", "scratch:local"}
+        asyncio.run(complete_call(TEST_PHONE, "CA_VOICE_TEST2"))
+        asyncio.run(wait_for(lambda: scratch_slots() == {"scratch:local"}))
         asyncio.run(run_unobserved_end(restart))
+        asyncio.run(storage_isolation())
         asyncio.run(pairing_claim_checks(identity))
         print("Voice session and vouch checks passed")
         return 0
