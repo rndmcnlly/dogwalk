@@ -33,7 +33,7 @@ test("Manual exposes triggers only, with motion guidance limited to video profil
     const text = instructions(profile);
     assert.match(text, /Orchestrator Manual/);
     const names = ["whiteboard", "pair-browser", "precise-transcription", "device-authorization",
-      "platform-self-knowledge", "first-call-tour", "retrospective-inquiry"];
+      "platform-self-knowledge", "first-call-tour", "retrospective-inquiry", "pronunciation"];
     if (catalog.openai.models[profile.ORCHESTRATOR_MODEL]?.features?.includes("video")) names.push("motion-perception");
     else assert(!text.includes("motion-perception"));
     for (const name of names) {
@@ -62,6 +62,8 @@ test("Whiteboard loads speech guidance separately and reads only the selected se
 });
 
 test("exact speech survives ordinary paraphrase guidance", () => {
+  assert.doesNotMatch(FRONTEND_INSTRUCTIONS,/你好/);
+  assert.match(voiceAgentSkill("pronunciation").voiceGuidance,/ní hǎo/);
   assert.match(FRONTEND_INSTRUCTIONS, /preserve exact readbacks and dictation verbatim/);
   assert.match(voiceAgentSkill("precise-transcription").voiceGuidance, /For exact dictation only/);
   assert.doesNotMatch(FRONTEND_INSTRUCTIONS, /Never speak identifiers, URLs|say it in your own words/);

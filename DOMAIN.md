@@ -559,6 +559,8 @@ A Handoff carries each transcribed word once: the words since the previous Hando
 
 A line such as `Silence: 35s` is timing metadata on the next spoken words. It describes a gap between transcribed speech on either side. It cannot establish acoustic silence, intent, or consent, and never wakes the Orchestrator on its own.
 
+Caller words can interrupt a pending reply without producing a Handoff or Continuation. The Orchestrator may reconsider the withheld speech once per caller turn, without repeating an action. That interruption supplies no new request or authority. Respect deliberate waits.
+
 **Not:** A Prompt Turn or an Assignment. One Handoff may start several Prompt Turns or none. A Continuation is not a new Handoff: the Voice Frontend did not ask for it.
 
 ### Client-Provided Tool

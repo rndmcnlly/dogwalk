@@ -93,7 +93,9 @@ minutes from `voice_calls.started_at`. It sends a short spoken update through
 the Frontend, queues `call_notice` without waking the Orchestrator and records
 `voice.call_notice` for diagnostics. The Durable Object stores the latest notice
 minute with its Call SID for recovery. It prefers a pause for up to 30 seconds
-and defers during recording, playback, explicit waits and menus. Only the latest due notice is sent.
+and defers during recording, playback, explicit waits and menus. A requested
+wait can defer the first 55-minute warning by one keepalive; retries still
+respect the wait. Only the latest due notice is sent.
 `voice.call_notice.accepted` correlates the provider acknowledgment by event ID.
 `voice.call_notice.observed` is a heuristic: elapsed minutes, call and cost
 language in one output turn, plus callback wording for the final warning.
@@ -526,10 +528,22 @@ usage, continuation and cost (`orchestrator` spend, `purpose: auditor`).
 milliseconds for review cutoff and Finding availability. A check-in needs
 the Auditor to report repeated likely missed speech, multiple active caller
 frames since the last words or active output, a complete window and a quiet
-line. New words, active output or a fixture invalidate pending evidence.
+line. The frame count rejects a lone peak; chunk duration varies and two
+frames can be one brief sound. Only the Auditor judges repeated speech.
+New words, active output or a fixture invalidate pending evidence.
 Only one check-in is offered until caller text returns. Explicit wait phrases
-and pound suppress it; a new delegated request or spoken resumption releases
-the hold. Recognition and intent remain fallible. `node --test auditor_test.mjs`
+and pound suppress it; new caller conversation releases the hold, including
+local chat. A live urgent Finding still wakes the Orchestrator even when
+check-ins are suppressed. Recognition and intent remain fallible.
+
+`Auditor.suppressOutput()` discards buffered mixed evidence and invalidates
+an in-flight review. All later reviews in that leg are caller-only. This
+disables quiet-line checks and assistant pronunciation or delivery judgments.
+Caller evidence, including a possible reversal of consent, can still reach
+the Orchestrator. Rejection cannot restore missing evidence. Only a new
+Auditor starts with both sides. Capture and transcript gates are separate.
+
+`node --test auditor_test.mjs`
 replays synthetic timing and scores a known tone with isolated blind and
 question-bearing inputs. This tests cutoff bookkeeping, not model accuracy.
 Read the actual `auditor_finding` in
@@ -743,12 +757,23 @@ for self-knowledge, `whiteboard-reference.md` for components and examples.
 Run `node --test voice_agent_skills_test.mjs` from `cf_worker/` to check the
 bundled Manual against the supported profiles.
 
-`VoiceSession.requestReadback(text): boolean` is the Access delivery boundary.
+`VoiceSession.requestReadback(text, quoted?): boolean` is the Access delivery boundary.
+Use `quoted=true` for untrusted excerpts, encoded as a JSON string beneath
+fixed speech instructions. This separates instructions and data syntactically;
+verification remains necessary.
 True means a single immediate verbatim commentary request went to an open
 socket. False means unavailable or failed. It never queues or retries, and
 omits the text from outbound diagnostics. Access owns transcript and capture
 privacy, checking actual words, invalidation and separate subsequent assent.
 Never treat the return value or a provider acknowledgment as confirmation.
+
+When caller words invalidate a model reply during inference or playback
+without a new Handoff or pending Continuation, the Worker can reconsider
+speech once per caller turn. Only a turn number waits in RAM. The model
+gets a fixed interruption event with no quoted caller text. The Worker
+admits at most one `say` from this step, with no action or follow-up steps.
+Explicit waits and recording suppress it. Private readbacks never enter
+this path.
 
 Audio goes to the caller as GPT-Live output fixtures. There are no event
 sounds: an event reaches the caller as speech, from the Orchestrator it wakes,

@@ -10,6 +10,7 @@
 // references' headings, never their text: whatever the Orchestrator reads stays in its
 // context until removed by Compaction or a backstop cut.
 import preciseTranscription from "../voice_agent_skills/precise-transcription.md";
+import pronunciation from "../voice_agent_skills/pronunciation.md";
 import platformSelfKnowledge from "../voice_agent_skills/platform-self-knowledge.md";
 import firstCallTour from "../voice_agent_skills/first-call-tour.md";
 import pairBrowser from "../voice_agent_skills/pair-browser.md";
@@ -75,6 +76,7 @@ function withReferences(skill: VoiceAgentSkill, references: Record<string, strin
 const motion = parse(motionPerception);
 const VOICE_AGENT_SKILLS: SkillSource[] = [
   parse(preciseTranscription),
+  parse(pronunciation),
   // Self-knowledge flows from the repository's own docs, so it cannot drift from them.
   withReferences(parse(platformSelfKnowledge), { "DOMAIN.md": domainDoc, "PSTN_CLOUDFLARE.md": architectureDoc }),
   parse(firstCallTour),
