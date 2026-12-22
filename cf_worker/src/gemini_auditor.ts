@@ -52,7 +52,8 @@ export function geminiListener(key: string, instructions: string, metered: Meter
       const timeout = setTimeout(() => controller.abort(), 15_000);
       try {
         const response = await fetch(url, {
-          method: "POST", signal: controller.signal, redirect: "error",
+          // workerd supports manual and follow. Never forward the credential or audio.
+          method: "POST", signal: controller.signal, redirect: "manual",
           headers: { "content-type": "application/json", "x-goog-api-key": key },
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: instructions }] },

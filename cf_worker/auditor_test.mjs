@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Auditor, auditorListener } from "./src/auditor.ts";
 import { playtestCapture } from "./src/playtest_capture.ts";
 import { build } from "esbuild";
+import { Miniflare, Response as EdgeResponse } from "miniflare";
 import { fileURLToPath } from "node:url";
 
 const frame = (v = 3000) => new Uint8Array(new Int16Array(4800).fill(v).buffer);
@@ -17,6 +18,34 @@ function reply(value, finishReason="STOP") {
       thoughtsTokenCount:30,totalTokenCount:1050},
   });
 }
+
+test("workerd reaches the Gemini endpoint but never follows a redirect with call data",async t=>{
+  const bundle=await build({bundle:true,write:false,format:"esm",stdin:{
+    resolveDir:fileURLToPath(new URL("./src/",import.meta.url)),
+    contents:`import {auditorListener} from "./auditor.ts";
+      export default {async fetch(request) {
+        const listener=auditorListener(${JSON.stringify(gemini)},()=>{});
+        try {return new Response(await listener.review(await request.json()))}
+        catch {return new Response(null,{status:502})}
+        finally {listener.close()}
+      }}`
+  }});
+  const urls=[];
+  const mf=new Miniflare({modules:true,compatibilityDate:"2026-07-20",script:bundle.outputFiles[0].text,
+    outboundService:async request=>{
+      urls.push(request.url);
+      await request.arrayBuffer();
+      if(urls.length===2) return EdgeResponse.redirect("https://other.invalid/",307);
+      return EdgeResponse.json({candidates:[{finishReason:"STOP",content:{parts:[{text:'{"kind":"silent"}'}]}}]});
+    }});
+  t.after(()=>mf.dispose());
+  const send=()=>mf.dispatchFetch("https://test.invalid/",{method:"POST",body:JSON.stringify(review)});
+  const first=await send();
+  assert.equal(first.status,200);
+  assert.deepEqual(await first.json(),{kind:"silent"});
+  assert.equal((await send()).status,502);
+  assert.deepEqual(urls,Array(2).fill("https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent"));
+});
 
 test("direct Helium keeps bounded WAV and notes, resets on caller-only and preserves urgent wakes",async t=>{
   const VoiceSession=await voiceClass();
@@ -47,7 +76,7 @@ test("direct Helium keeps bounded WAV and notes, resets on caller-only and prese
   const {url,init,body}=requests[0];
   assert.equal(url,"https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent");
   assert.equal(init.headers["x-goog-api-key"],"auditor-key");
-  assert.equal(init.redirect,"error");
+  assert.equal(init.redirect,"manual");
   assert.equal(body.tools,undefined);
   assert.equal(body.generationConfig.thinkingConfig.thinkingLevel,"MINIMAL");
   assert.equal(body.generationConfig.responseJsonSchema.properties.missed_speech.type,"boolean");
